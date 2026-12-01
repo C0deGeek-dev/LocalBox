@@ -742,6 +742,8 @@ pub fn run_guided(plain_requested: bool) -> Result<(), String> {
         }
         let add_model_index = rows.len();
         rows.push(MenuRow::plain("[Add a Hugging Face model]"));
+        let remove_index = rows.len();
+        rows.push(MenuRow::plain("[Remove models / free disk space]"));
         // After Add, so the rows above keep their places whether or not a
         // starter fits this machine.
         let starter_index = starter.as_ref().map(|(rung, _, _, _)| {
@@ -798,6 +800,15 @@ pub fn run_guided(plain_requested: bool) -> Result<(), String> {
             }
             continue;
         }
+        if index == remove_index {
+            chooser.set_panel(None);
+            remove_models_flow(chooser.as_mut(), &home);
+            if chooser.quit_requested() {
+                chooser.release();
+                return Ok(());
+            }
+            continue;
+        }
         if index == cancel_index {
             chooser.release();
             return Ok(());
@@ -821,6 +832,280 @@ pub fn run_guided(plain_requested: bool) -> Result<(), String> {
             return Ok(());
         }
         show_all = false;
+    }
+}
+
+/// Remove models from the guided launcher: every catalog model with what it
+/// holds on disk, plus a purge of every downloaded model. Each choice shows
+/// its exact plan and needs an explicit confirm; Cancel is preselected.
+fn remove_models_flow(chooser: &mut dyn Chooser, home: &Path) {
+    use crate::remove::{plan_removal, purge_folders, Scope};
+    use localbox_launcher::fetch::human_bytes;
+    let mut cursor = 0;
+    loop {
+        let directory = catalog_dir(home);
+        let catalog = match Catalog::load(&directory) {
+            Ok(catalog) => catalog,
+            Err(error) => {
+                chooser.announce_error(&plain_warning("remove", &error.to_string()));
+                return;
+            }
+        };
+        let Some(root) = catalog.gguf_root().map(|root| {
+            localbox_launcher::launcher::expand_path_with_home(&root.to_string_lossy(), home)
+        }) else {
+            chooser.announce_error("LlamaCppGgufRoot is not configured; set it in settings.json.");
+            return;
+        };
+        let launcher = crate::exec::build_launcher_with(catalog.clone(), home);
+        let keys: Vec<String> = catalog
+            .model_keys()
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let mut rows: Vec<MenuRow> = keys
+            .iter()
+            .map(|key| {
+                let on_disk = plan_removal(&catalog, &launcher, &root, key, &Scope::Files)
+                    .map(|plan| plan.bytes())
+                    .unwrap_or(0);
+                MenuRow::plain(if on_disk == 0 {
+                    format!("{key} · not downloaded")
+                } else {
+                    format!("{key} · {} on disk", human_bytes(on_disk))
+                })
+            })
+            .collect();
+        let folders = purge_folders(&catalog, &root);
+        let total: u64 = folders.iter().map(|(_, size)| size).sum();
+        let purge_index = rows.len();
+        rows.push(MenuRow::plain(format!(
+            "[Delete ALL downloaded models · {}]",
+            human_bytes(total)
+        )));
+        rows.push(MenuRow::plain("[Back]"));
+        chooser.set_panel(Some((
+            "Remove models".to_string(),
+            format!(
+                "Pick a model to delete one quant, all its files, or the model itself.\n\
+                 Models live under {}. Nothing is deleted until you confirm.",
+                root.display()
+            ),
+        )));
+        let Some(choice) = chooser.choose("Remove which model?", &rows, cursor.min(rows.len() - 1))
+        else {
+            return;
+        };
+        cursor = choice;
+        if choice == purge_index {
+            purge_flow(chooser, home, &catalog, &folders);
+        } else if let Some(key) = keys.get(choice) {
+            remove_one_model_flow(chooser, home, &catalog, &launcher, &root, key);
+        } else {
+            return;
+        }
+        if chooser.quit_requested() {
+            return;
+        }
+    }
+}
+
+/// The choices for one model: each downloaded quant, all its files, or the
+/// files and the catalog entry.
+fn remove_one_model_flow(
+    chooser: &mut dyn Chooser,
+    home: &Path,
+    catalog: &Catalog,
+    launcher: &localbox_launcher::launcher::LlamaLauncher,
+    root: &Path,
+    key: &str,
+) {
+    use crate::remove::{plan_removal, Scope};
+    use localbox_launcher::fetch::human_bytes;
+    let Some(def) = catalog.model(key) else {
+        return;
+    };
+    let mut scopes: Vec<Scope> = Vec::new();
+    let mut rows: Vec<MenuRow> = Vec::new();
+    for quant in def.quants.keys() {
+        let scope = Scope::Quant(quant.clone());
+        let Ok(plan) = plan_removal(catalog, launcher, root, key, &scope) else {
+            continue;
+        };
+        if plan.files.is_empty() {
+            continue;
+        }
+        rows.push(MenuRow::plain(format!(
+            "Delete quant {quant} · frees {}",
+            human_bytes(plan.bytes())
+        )));
+        scopes.push(scope);
+    }
+    let files = plan_removal(catalog, launcher, root, key, &Scope::Files)
+        .map(|plan| plan.bytes())
+        .unwrap_or(0);
+    if files > 0 {
+        rows.push(MenuRow::plain(format!(
+            "Delete all its files, keep it in the list · frees {}",
+            human_bytes(files)
+        )));
+        scopes.push(Scope::Files);
+    }
+    rows.push(MenuRow::plain(if files > 0 {
+        format!(
+            "Delete its files and remove it from the list · frees {}",
+            human_bytes(files)
+        )
+    } else {
+        "Remove it from the list (nothing downloaded)".to_string()
+    }));
+    scopes.push(Scope::Everything);
+    rows.push(MenuRow::plain("[Back]"));
+    chooser.set_panel(Some((
+        format!("Remove {key}"),
+        "Deleted files download again the next time this model is launched.".to_string(),
+    )));
+    let Some(choice) = chooser.choose(&format!("What should go from {key}?"), &rows, 0) else {
+        return;
+    };
+    let Some(scope) = scopes.get(choice) else {
+        return;
+    };
+    match plan_removal(catalog, launcher, root, key, scope) {
+        Ok(plan) => confirm_removal(chooser, home, root, &plan),
+        Err(error) => chooser.announce_error(&plain_warning("remove", &error)),
+    }
+}
+
+/// Show a removal plan, and carry it out only on an explicit yes.
+fn confirm_removal(
+    chooser: &mut dyn Chooser,
+    home: &Path,
+    root: &Path,
+    plan: &crate::remove::RemovalPlan,
+) {
+    use crate::remove::{describe, execute, in_use_refusal};
+    use localbox_launcher::fetch::human_bytes;
+    if plan.is_empty() {
+        chooser.announce(&describe(plan, root));
+        return;
+    }
+    if let Some(refusal) = in_use_refusal(plan, &crate::live::running_models(home)) {
+        chooser.announce_error(&refusal);
+        return;
+    }
+    chooser.set_panel(Some(("Confirm removal".to_string(), describe(plan, root))));
+    let confirm = if plan.files.is_empty() {
+        "[Remove it from the list]".to_string()
+    } else {
+        format!("[Delete — frees {}]", human_bytes(plan.bytes()))
+    };
+    let rows = [
+        MenuRow::plain("[Cancel — keep everything]"),
+        MenuRow::plain(confirm),
+    ];
+    if chooser.choose("Delete these files?", &rows, 0) != Some(1) {
+        return;
+    }
+    match execute(plan, &catalog_dir(home), root) {
+        Ok(outcome) if outcome.failed.is_empty() => {
+            let mut message = format!(
+                "Deleted {} file(s), freed {}.",
+                outcome.removed.len(),
+                human_bytes(outcome.freed)
+            );
+            if outcome.entry_removed {
+                message.push_str(&format!(
+                    "\n'{}' is no longer in your model list.",
+                    plan.key
+                ));
+            }
+            chooser.announce(&message);
+        }
+        Ok(outcome) => chooser.announce_error(&format!(
+            "Freed {}, but {} file(s) could not be deleted{}:\n{}",
+            human_bytes(outcome.freed),
+            outcome.failed.len(),
+            if plan.drop_entry {
+                ", so the model stays in your list"
+            } else {
+                ""
+            },
+            outcome.failed.join("\n")
+        )),
+        Err(error) => chooser.announce_error(&plain_warning("remove", &error)),
+    }
+}
+
+/// Delete every downloaded model, after stopping the servers that hold them:
+/// the guided form of `localbox purge`.
+fn purge_flow(
+    chooser: &mut dyn Chooser,
+    home: &Path,
+    catalog: &Catalog,
+    folders: &[(PathBuf, u64)],
+) {
+    use localbox_launcher::fetch::human_bytes;
+    if folders.is_empty() {
+        chooser.announce("No downloaded models to delete.");
+        return;
+    }
+    let total: u64 = folders.iter().map(|(_, size)| size).sum();
+    let mut panel = format!(
+        "Stops every running model, then deletes {} model folder(s), {}:\n",
+        folders.len(),
+        human_bytes(total)
+    );
+    for (folder, size) in folders {
+        panel.push_str(&format!(
+            "  {} ({})\n",
+            folder.display(),
+            human_bytes(*size)
+        ));
+    }
+    panel.push_str("Models stay in your list and download again on their next launch.");
+    chooser.set_panel(Some(("Delete all downloaded models".to_string(), panel)));
+    let rows = [
+        MenuRow::plain("[Cancel — keep everything]"),
+        MenuRow::plain(format!(
+            "[Stop running models and delete all — frees {}]",
+            human_bytes(total)
+        )),
+    ];
+    if chooser.choose("Delete every downloaded model?", &rows, 0) != Some(1) {
+        return;
+    }
+    let port = catalog
+        .no_think_proxy_port()
+        .unwrap_or(localbox_launcher::orchestrate::DEFAULT_PROXY_PORT);
+    let report = crate::live::stop_all_with(home, &[port], &mut |_| {});
+    if !report.remaining.is_empty() {
+        chooser.announce_error(&format!(
+            "Nothing was deleted: {}",
+            crate::live::describe_stop_remaining(&report)
+        ));
+        return;
+    }
+    let mut freed = 0;
+    let mut failed = Vec::new();
+    for (folder, size) in folders {
+        match std::fs::remove_dir_all(folder) {
+            Ok(()) => freed += size,
+            Err(error) => failed.push(format!("{}: {error}", folder.display())),
+        }
+    }
+    if failed.is_empty() {
+        chooser.announce(&format!(
+            "Deleted {} model folder(s), freed {}.",
+            folders.len(),
+            human_bytes(freed)
+        ));
+    } else {
+        chooser.announce_error(&format!(
+            "Freed {}, but could not delete:\n{}",
+            human_bytes(freed),
+            failed.join("\n")
+        ));
     }
 }
 

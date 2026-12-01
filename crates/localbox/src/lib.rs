@@ -24,6 +24,7 @@ pub mod live;
 pub mod manage;
 pub mod migrate;
 pub mod partials;
+pub mod remove;
 pub mod replay;
 pub mod starter;
 pub mod update;

@@ -306,9 +306,20 @@ name, so a catalog key always wins.
 > rather than clobbering it. LocalBox records decisions in this doc and the
 > `CHANGELOG`, not a separate ADR file.
 
-Removing a model is editing it out of the catalog; `localbox purge` stops
-servers and deletes every downloaded model folder under the GGUF root (models
-download again on the next launch). To reclaim only the space of partial
+`localbox remove <model>` deletes a model's downloaded files and removes it
+from your catalog, along with the command aliases that point at it.
+`--quant <q>` deletes only that quant's weights, `--keep-entry` deletes the
+files and keeps the model listed, and `--check` prints the plan and deletes
+nothing. A file another catalog model also uses is kept, a file a running
+server has loaded stops the removal before anything is deleted, and nothing
+outside the GGUF root is touched. Folders the removal leaves empty go too.
+The guided launcher's **Remove models / free disk space** row offers the same
+choices per model, shows the exact files and sizes, and deletes only after an
+explicit confirm (Cancel is preselected).
+
+`localbox purge` stops servers and deletes every downloaded model folder
+under the GGUF root (models stay listed and download again on the next
+launch); the guided launcher offers it as **Delete ALL downloaded models**. To reclaim only the space of partial
 downloads LocalBox will not continue, use `localbox clean --partials` (above).
 
 ---

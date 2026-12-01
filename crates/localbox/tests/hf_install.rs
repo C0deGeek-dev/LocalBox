@@ -706,3 +706,59 @@ fn reimport_backfills_missing_vision_but_preserves_existing_settings() {
     assert!(repeat.status.success());
     assert_eq!(read_catalog(&directory), expected);
 }
+
+#[test]
+fn remove_deletes_one_quant_from_the_guided_screen_then_the_whole_model_from_the_cli() {
+    const SIBLINGS: &str = r#"{"siblings":[
+        {"rfilename":"tiny.i1-IQ4_XS.gguf","size":7},
+        {"rfilename":"tiny.i1-Q4_K_M.gguf","size":8}
+    ]}"#;
+    let temp = tempfile::tempdir().expect("temp home");
+    let home = temp.path();
+    let local_llm = configure_home(home);
+    seed_empty_catalog(&local_llm);
+    let hub = spawn_hub(
+        SIBLINGS,
+        vec![
+            ("tiny.i1-IQ4_XS.gguf".to_string(), b"iq4tiny".to_vec()),
+            ("tiny.i1-Q4_K_M.gguf".to_string(), b"q4-tiny!".to_vec()),
+        ],
+    );
+    for quant in ["i1-q4km", "i1-iq4xs"] {
+        let fetched = run_localbox(home, &hub, &["download", "owner/tiny", "--quant", quant]);
+        assert!(
+            fetched.status.success(),
+            "{}",
+            String::from_utf8_lossy(&fetched.stderr)
+        );
+    }
+    let gguf = home.join("gguf");
+    assert!(find_file(&gguf, "tiny.i1-IQ4_XS.gguf").is_some());
+
+    // Root: 1 = Show all tiers, 2 = Add, 3 = Remove. Remove list: 1 = tiny.
+    // Model menu: 1 = quant i1-iq4xs. Confirm: 2 = Delete. Then Back, leave.
+    let guided = run_guided(home, &hub, "3\n1\n1\n2\n3\n\n");
+    let out = String::from_utf8_lossy(&guided.stdout);
+    assert!(guided.status.success(), "{out}");
+    assert!(out.contains("[Cancel — keep everything]"), "{out}");
+    assert!(out.contains("Deleted 1 file(s)"), "{out}");
+    assert!(find_file(&gguf, "tiny.i1-IQ4_XS.gguf").is_none());
+    assert!(find_file(&gguf, "tiny.i1-Q4_K_M.gguf").is_some());
+    assert!(read_catalog(&local_llm)["Models"].get("tiny").is_some());
+
+    let check = run_localbox(home, &hub, &["remove", "tiny", "--check"]);
+    assert!(check.status.success());
+    assert!(String::from_utf8_lossy(&check.stdout).contains("Nothing was deleted"));
+    assert!(find_file(&gguf, "tiny.i1-Q4_K_M.gguf").is_some());
+
+    let removed = run_localbox(home, &hub, &["remove", "tiny"]);
+    let out = String::from_utf8_lossy(&removed.stdout);
+    assert!(
+        removed.status.success(),
+        "{out}{}",
+        String::from_utf8_lossy(&removed.stderr)
+    );
+    assert!(find_file(&gguf, "tiny.i1-Q4_K_M.gguf").is_none());
+    assert!(read_catalog(&local_llm)["Models"].get("tiny").is_none());
+    assert!(gguf.is_dir(), "the GGUF root itself stays");
+}

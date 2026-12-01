@@ -4,6 +4,18 @@ Past-tense record of shipped changes.
 
 ## Unreleased
 
+- **`localbox remove <model>` deletes one model.** It removes the model's
+  downloaded files and its catalog entry; `--quant` narrows it to one quant's
+  weights, `--keep-entry` keeps the model listed, `--check` previews. Files
+  another model uses are kept, a running server's file refuses the removal,
+  and nothing outside the GGUF root is touched. The guided launcher has a
+  **Remove models / free disk space** screen with the same choices plus
+  **Delete ALL downloaded models** (the guided purge), each behind a confirm
+  with Cancel preselected.
+- The guided Hugging Face quant picker grades quants by bit width (Q2/Q3 read
+  "smallest (lower quality)" instead of "balanced"), lists them smallest
+  first, and shows the size Hugging Face reports next to LocalBox's.
+
 - Windows: `localbox.exe` links the C runtime statically, so it starts on a
   Windows without the Visual C++ Redistributable; the release checks every
   shipped binary for runtime imports. When a staged llama.cpp build cannot

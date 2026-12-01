@@ -19,6 +19,11 @@ localbox status                     report serve health and the remedy
 localbox info [model]               list the configured models, or one in detail
 localbox download <model> [--quant <key>] [--vision] [--draft]
                                     fetch a model's files without starting it
+localbox remove <model> [--quant <q>] [--keep-entry] [--check]
+                                    delete one model's downloaded files and its
+                                    catalog entry (--quant: only that quant's
+                                    weights; --keep-entry: files only, it stays
+                                    listed; --check previews, deletes nothing)
 localbox purge                      stop servers and delete downloaded model files
 localbox clean --partials [--check] remove partial downloads LocalBox will not
                                     continue (--check previews, removes nothing)

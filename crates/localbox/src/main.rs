@@ -81,6 +81,11 @@ Usage:
                                       selected variant is fetched (--quant picks it).
                                       To register without downloading, use the
                                       guided launcher's Add Model action.
+  localbox remove <model> [--quant <q>] [--keep-entry] [--check]
+                                      delete one model's downloaded files and its
+                                      catalog entry (--quant: only that quant's
+                                      weights; --keep-entry: files only, it stays
+                                      listed; --check previews, deletes nothing)
   localbox purge                      stop servers and delete downloaded model files
   localbox clean --partials [--check] remove partial downloads LocalBox will not
                                       continue (--check previews, removes nothing)
@@ -171,6 +176,7 @@ fn run() -> ExitCode {
         "bench-runtime" => cmd_bench_runtime(&args[1..]),
         "download" => cmd_download(&args[1..]),
         "purge" => cmd_purge(),
+        "remove" | "rm" => cmd_remove(&args[1..]),
         "clean" => cmd_clean(&args[1..]),
         "log" => cmd_log(&args[1..]),
         "embed-serve" => cmd_embed_serve(&args[1..]),
@@ -1566,6 +1572,77 @@ fn cmd_purge() -> Result<(), String> {
         println!("Done. Models download again on the next launch.");
     }
     Ok(())
+}
+
+/// Delete one model's downloaded files, and unless `--keep-entry` its catalog
+/// entry; `--quant` narrows it to that quant's weights. Files another catalog
+/// model uses are kept, and a file a running server has loaded refuses the
+/// whole removal before anything is deleted. `--check` only prints the plan.
+fn cmd_remove(args: &[String]) -> Result<(), String> {
+    use localbox::remove::{describe, execute, in_use_refusal, plan_removal, Scope};
+    use localbox_launcher::fetch::human_bytes;
+    use localbox_launcher::launcher::expand_path_with_home;
+    let name = args
+        .first()
+        .filter(|a| !a.starts_with("--"))
+        .ok_or("a model is required (run `localbox remove <model>`; `localbox info` lists them)")?;
+    let home = home_dir().ok_or("could not determine the user home directory")?;
+    let dir = catalog_dir(&home);
+    let catalog = Catalog::load(&dir).map_err(|e| e.to_string())?;
+    let key = catalog.resolve_model_key(name).ok_or_else(|| {
+        format!("unknown model '{name}'; `localbox info` lists the catalog names")
+    })?;
+    let root = catalog
+        .gguf_root()
+        .ok_or("LlamaCppGgufRoot is not configured; set it in settings.json")?;
+    let root = expand_path_with_home(&root.to_string_lossy(), &home);
+    let quant = flag_value(args, "--quant");
+    if has_flag(args, "--quant") && quant.is_none() {
+        return Err("--quant takes a quant name".to_string());
+    }
+    let scope = match quant {
+        Some(quant) => Scope::Quant(quant.to_string()),
+        None if has_flag(args, "--keep-entry") => Scope::Files,
+        None => Scope::Everything,
+    };
+    let launcher = localbox::exec::build_launcher_with(catalog.clone(), &home);
+    let plan = plan_removal(&catalog, &launcher, &root, &key, &scope)?;
+    println!("{}", describe(&plan, &root));
+    if plan.is_empty() {
+        return Ok(());
+    }
+    if has_flag(args, "--check") {
+        println!("Nothing was deleted (--check).");
+        return Ok(());
+    }
+    if let Some(refusal) = in_use_refusal(&plan, &localbox::live::running_models(&home)) {
+        return Err(refusal);
+    }
+    let outcome = execute(&plan, &dir, &root)?;
+    for path in &outcome.removed {
+        println!("Deleted {}", path.display());
+    }
+    if outcome.entry_removed {
+        println!(
+            "Removed '{key}' from {}.",
+            dir.join("llm-models.json").display()
+        );
+    }
+    println!("Freed {}.", human_bytes(outcome.freed));
+    if outcome.failed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "could not delete {} file(s){}:\n  {}",
+            outcome.failed.len(),
+            if plan.drop_entry {
+                ", so the catalog entry was kept"
+            } else {
+                ""
+            },
+            outcome.failed.join("\n  ")
+        ))
+    }
 }
 
 /// The partial downloads under the GGUF root, classified; `None` when no
