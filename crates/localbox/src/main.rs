@@ -64,7 +64,10 @@ Usage:
                                       publishes; --json prints one object for
                                       scripts (status on stderr); the memory
                                       flags replace the probed figures
-  localbox stop                       stop every model server and the proxy
+  localbox stop [--all]               stop the model servers LocalBox started, its
+                                      proxy, and the embedding server when no
+                                      session uses it; --all also stops servers
+                                      LocalBox did not start
   localbox status                     report serve health and the remedy
   localbox info [model]               list the configured models, or one in detail
   localbox models [--json] [--proxy-port <p>]
@@ -169,7 +172,7 @@ fn run() -> ExitCode {
         "--plain" => run_guided(true),
         "launch" => cmd_launch(&args[1..], AgentKind::Claude),
         "serve" => cmd_serve(&args[1..]),
-        "stop" => cmd_stop(),
+        "stop" => cmd_stop(&args[1..]),
         "status" => cmd_status(&args[1..]),
         "info" => cmd_info(&args[1..]),
         "models" => cmd_models(&args[1..]),
@@ -959,14 +962,41 @@ fn resolved_proxy_port(home: &std::path::Path) -> u16 {
         .unwrap_or(DEFAULT_PROXY_PORT)
 }
 
-fn cmd_stop() -> Result<(), String> {
+fn cmd_stop(args: &[String]) -> Result<(), String> {
     let home = home_dir().ok_or("could not determine the user home directory")?;
-    let report = stop_all_with(
+    let all = has_flag(args, "--all");
+    if let Some(unknown) = args.iter().find(|a| a.as_str() != "--all") {
+        return Err(format!("unknown option for stop: {unknown} (only --all)"));
+    }
+    let scope = if all {
+        localbox::live::StopScope::All
+    } else {
+        localbox::live::StopScope::Owned
+    };
+    let report = localbox::live::stop_with(
         &home,
         &[resolved_proxy_port(&home)],
+        scope,
         &mut print_stop_progress,
     );
-    finish_stop(&report)
+    let outcome = finish_stop(&report);
+    // The embedding server is shared by every session that reads memory, so it
+    // is stopped only once none of them is left, and only when LocalBox or
+    // LocalPilot started it.
+    match localbox::embed::settle_embed_server(&home) {
+        localbox::embed::EmbedSettled::NotRunning => {}
+        localbox::embed::EmbedSettled::Stopped => {
+            println!("Embedding server stopped (no session was using it).");
+        }
+        localbox::embed::EmbedSettled::InUse(holders) => {
+            let list: Vec<String> = holders.iter().map(u32::to_string).collect();
+            println!(
+                "Embedding server left running: still in use by session(s) with pid {}.",
+                list.join(", ")
+            );
+        }
+    }
+    outcome
 }
 
 /// Show what a stop found, then a dot a second while it waits for the exits.
@@ -987,10 +1017,31 @@ fn print_stop_progress(step: StopProgress<'_>) {
     }
 }
 
+/// Name what a stop did not start and therefore left running.
+fn print_left_alone(report: &StopReport) {
+    if report.left_alone.is_empty() {
+        return;
+    }
+    let list: Vec<String> = report.left_alone.iter().map(StopTarget::describe).collect();
+    println!(
+        "Left running (not started by LocalBox): {}. `localbox stop --all` stops these too.",
+        list.join(", ")
+    );
+}
+
+fn nothing_to_stop(report: &StopReport) -> &'static str {
+    if report.left_alone.is_empty() {
+        "Nothing was running."
+    } else {
+        "Nothing LocalBox started was running."
+    }
+}
+
 /// Close the line `print_stop_progress` left open and report the outcome.
 fn finish_stop(report: &StopReport) -> Result<(), String> {
+    print_left_alone(report);
     if report.found.is_empty() {
-        println!("Nothing was running.");
+        println!("{}", nothing_to_stop(report));
         return Ok(());
     }
     if report.remaining.is_empty() {

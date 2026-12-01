@@ -240,6 +240,9 @@ struct ProcessRow {
     pid: u32,
     name: String,
     argv: Vec<String>,
+    /// Process start time (seconds since the epoch), the identity check that
+    /// tells a recorded launch from a later program that reused its PID.
+    start_time: u64,
 }
 
 /// Every process on this host with its command line.
@@ -265,6 +268,7 @@ fn host_processes() -> Vec<ProcessRow> {
                 .iter()
                 .map(|a| a.to_string_lossy().to_string())
                 .collect(),
+            start_time: process.start_time(),
         })
         .collect()
 }
@@ -654,6 +658,16 @@ pub fn execute_launch(
         }
     }
     eprintln!("Model ready on 127.0.0.1:{}.", plan.server_port);
+    // Remember that this launch started the server, so `localbox stop` ends it
+    // and leaves servers somebody else started alone. On Windows the process
+    // that ends up holding the port is not always the direct child, so the
+    // listener is recorded as well.
+    if let Some(pid) = outcome.server_pid {
+        crate::ownership::record_launch(home, pid, plan.server_port);
+    }
+    for pid in crate::exec::os_listener_pids(plan.server_port) {
+        crate::ownership::record_launch(home, pid, plan.server_port);
+    }
     // llama-server treats a failed speculative-decoding init (e.g. a drafter
     // whose vocab type does not match the target) as a warning and continues
     // WITHOUT speculation — a requested drafter would otherwise silently cost
@@ -884,6 +898,20 @@ pub struct StopReport {
     pub stopped: usize,
     /// What was still present (or still listening) when the wait ran out.
     pub remaining: Vec<StopTarget>,
+    /// Model servers (or a listener on the proxy port) LocalBox did not start,
+    /// named and left running. Always empty for [`StopScope::All`].
+    pub left_alone: Vec<StopTarget>,
+}
+
+/// Which processes a stop may end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopScope {
+    /// Only what LocalBox started: servers a launch recorded (and that still
+    /// match that record) and the no-think proxy LocalBox itself hosts.
+    Owned,
+    /// Every llama-server and whatever listens on the proxy port, whoever
+    /// started it.
+    All,
 }
 
 /// A step of a stop, for a caller that wants to show progress.
@@ -969,6 +997,7 @@ fn stop_targets(
                 stopped: targets.len() - remaining.len(),
                 found: targets,
                 remaining,
+                left_alone: Vec::new(),
             };
         }
         progress(StopProgress::Waiting);
@@ -977,41 +1006,77 @@ fn stop_targets(
     }
 }
 
-/// Every llama-server except the spared embedding server, plus the proxy's
-/// listeners, each once.
-fn stop_targets_among(
+/// Whether a process is the no-think proxy LocalBox itself hosts
+/// (`localbox nothink-proxy …`), which makes it LocalBox's own by construction.
+fn is_localbox_proxy(row: &ProcessRow) -> bool {
+    row.argv.iter().any(|arg| arg == "nothink-proxy")
+}
+
+/// What a stop ends and what it names and leaves running.
+///
+/// Under [`StopScope::Owned`] a llama-server is ours only when a launch record
+/// names it and its start time still matches, and a listener on the proxy port
+/// is ours only when it is LocalBox's own proxy. Anything else goes in the
+/// second list. Under [`StopScope::All`] the second list is empty.
+fn split_stop_targets(
     rows: &[ProcessRow],
     embed_pid: Option<u32>,
     embed_port: Option<u16>,
     ports: &[u16],
     mut listeners: impl FnMut(u16) -> Vec<u32>,
-) -> Vec<StopTarget> {
-    let mut targets: Vec<StopTarget> = rows
+    scope: StopScope,
+    records: &[crate::ownership::LaunchRecord],
+) -> (Vec<StopTarget>, Vec<StopTarget>) {
+    let ours = |row: &ProcessRow| {
+        scope == StopScope::All || crate::ownership::is_launched(records, row.pid, row.start_time)
+    };
+    let mut targets = Vec::new();
+    let mut left_alone = Vec::new();
+    for row in rows
         .iter()
         .filter(|row| is_server_process_name(&row.name))
         .filter(|row| !is_spared_embed_pid(row.pid, embed_pid))
-        .map(|row| StopTarget {
+    {
+        let target = StopTarget {
             pid: row.pid,
             kind: StopKind::Server,
             port: port_from_argv(&row.argv),
-        })
-        .collect();
+        };
+        if ours(row) {
+            targets.push(target);
+        } else {
+            left_alone.push(target);
+        }
+    }
     for &port in ports {
         if Some(port) == embed_port {
             continue;
         }
         for pid in listeners(port) {
-            if !targets.iter().any(|target| target.pid == pid) {
-                targets.push(StopTarget {
-                    pid,
-                    kind: StopKind::Proxy,
-                    port: Some(port),
-                });
+            if targets.iter().any(|target| target.pid == pid)
+                || left_alone.iter().any(|target| target.pid == pid)
+            {
+                continue;
+            }
+            let target = StopTarget {
+                pid,
+                kind: StopKind::Proxy,
+                port: Some(port),
+            };
+            let own_proxy = rows
+                .iter()
+                .find(|row| row.pid == pid)
+                .is_some_and(is_localbox_proxy);
+            if scope == StopScope::All || own_proxy {
+                targets.push(target);
+            } else {
+                left_alone.push(target);
             }
         }
     }
     targets.sort_by_key(|target| target.pid);
-    targets
+    left_alone.sort_by_key(|target| target.pid);
+    (targets, left_alone)
 }
 
 /// Stop every llama-server process — except the recorded embedding server — and
@@ -1027,14 +1092,53 @@ pub fn stop_all_with(
     ports: &[u16],
     progress: &mut dyn FnMut(StopProgress<'_>),
 ) -> StopReport {
+    stop_with(home, ports, StopScope::All, progress)
+}
+
+/// [`stop_all_with`] for a chosen [`StopScope`]. With [`StopScope::Owned`] the
+/// servers and listeners LocalBox did not start are named in
+/// [`StopReport::left_alone`] and keep running, and the launch records of what
+/// was stopped are removed.
+pub fn stop_with(
+    home: &Path,
+    ports: &[u16],
+    scope: StopScope,
+    progress: &mut dyn FnMut(StopProgress<'_>),
+) -> StopReport {
     let embed = crate::embed::read_embed_state(home);
     let embed_pid = embed.as_ref().and_then(|s| s.pid);
     let embed_port = embed.as_ref().map(|s| s.port);
-    let mut ops = LiveProxyOps::new(home);
-    let targets = stop_targets_among(&host_processes(), embed_pid, embed_port, ports, |port| {
-        ops.listener_pids(port)
+    let rows = host_processes();
+    // A record whose process is gone (or whose PID now belongs to another
+    // program) says nothing and is dropped, so the folder does not grow.
+    let mut records = crate::ownership::read_records(home);
+    records.retain(|record| {
+        let alive = rows
+            .iter()
+            .any(|row| row.pid == record.pid && record.started_at.abs_diff(row.start_time) <= 1);
+        if !alive {
+            crate::ownership::forget(home, record.pid);
+        }
+        alive
     });
-    stop_targets(&mut SystemStopHost, targets, STOP_TIMEOUT_MS, progress)
+    let mut ops = LiveProxyOps::new(home);
+    let (targets, left_alone) = split_stop_targets(
+        &rows,
+        embed_pid,
+        embed_port,
+        ports,
+        |port| ops.listener_pids(port),
+        scope,
+        &records,
+    );
+    let mut report = stop_targets(&mut SystemStopHost, targets, STOP_TIMEOUT_MS, progress);
+    for target in &report.found {
+        if !report.remaining.contains(target) {
+            crate::ownership::forget(home, target.pid);
+        }
+    }
+    report.left_alone = left_alone;
+    report
 }
 
 /// [`stop_all_with`] without progress output.
@@ -1270,6 +1374,7 @@ mod tests {
             pid,
             name: name.to_string(),
             argv: argv.iter().map(|a| (*a).to_string()).collect(),
+            start_time: 1_000,
         }
     }
 
@@ -1534,13 +1639,23 @@ mod tests {
             row(1, "explorer.exe", &[]),
         ];
         // The embed server is spared by pid, and its port is never reaped.
-        let targets = stop_targets_among(&rows, Some(555), Some(8090), &[11_435, 8090], |port| {
-            match port {
+        let (targets, left_alone) = split_stop_targets(
+            &rows,
+            Some(555),
+            Some(8090),
+            &[11_435, 8090],
+            |port| match port {
                 // The proxy listener, plus a duplicate of a server pid.
                 11_435 => vec![4120, 30628],
                 _ => vec![555],
-            }
-        });
+            },
+            StopScope::All,
+            &[],
+        );
+        assert!(
+            left_alone.is_empty(),
+            "stop --all names nothing and spares nothing"
+        );
         assert_eq!(
             targets,
             vec![
@@ -1556,6 +1671,86 @@ mod tests {
             targets[0].describe(),
             "no-think proxy (pid 4120, port 11435)"
         );
+    }
+
+    #[test]
+    fn an_owned_stop_ends_only_what_a_launch_recorded_and_names_the_rest() {
+        use crate::ownership::LaunchRecord;
+        let mut ours = row(100, "llama-server.exe", &["llama-server", "--port", "8081"]);
+        ours.start_time = 5_000;
+        let mut reused = row(200, "llama-server.exe", &["llama-server", "--port", "8082"]);
+        reused.start_time = 9_000;
+        let by_hand = row(300, "llama-server.exe", &["llama-server", "--port", "8083"]);
+        let own_proxy = row(400, "localbox.exe", &["localbox.exe", "nothink-proxy"]);
+        let foreign = row(500, "python.exe", &["python", "-m", "http.server"]);
+        let rows = vec![ours, reused, by_hand, own_proxy, foreign];
+        let records = vec![
+            LaunchRecord {
+                pid: 100,
+                port: 8081,
+                started_at: 5_000,
+            },
+            // Recorded, but the PID now belongs to a program that started later.
+            LaunchRecord {
+                pid: 200,
+                port: 8082,
+                started_at: 1_000,
+            },
+        ];
+        let (targets, left_alone) = split_stop_targets(
+            &rows,
+            None,
+            None,
+            &[11_435],
+            |_| vec![400],
+            StopScope::Owned,
+            &records,
+        );
+        assert_eq!(
+            targets.iter().map(|t| t.pid).collect::<Vec<_>>(),
+            vec![100, 400],
+            "the recorded server and LocalBox's own proxy"
+        );
+        assert_eq!(
+            left_alone.iter().map(|t| t.pid).collect::<Vec<_>>(),
+            vec![200, 300],
+            "a reused PID and a hand-started server are left running"
+        );
+
+        // Something else holding the proxy port is not ours to end.
+        let (targets, left_alone) = split_stop_targets(
+            &rows,
+            None,
+            None,
+            &[11_435],
+            |_| vec![500],
+            StopScope::Owned,
+            &records,
+        );
+        assert_eq!(targets.iter().map(|t| t.pid).collect::<Vec<_>>(), vec![100]);
+        assert!(left_alone
+            .iter()
+            .any(|t| t.pid == 500 && t.kind == StopKind::Proxy));
+    }
+
+    #[test]
+    fn an_owned_stop_with_no_records_ends_no_server() {
+        let rows = vec![row(
+            300,
+            "llama-server.exe",
+            &["llama-server", "--port", "8083"],
+        )];
+        let (targets, left_alone) = split_stop_targets(
+            &rows,
+            None,
+            None,
+            &[],
+            |_| Vec::new(),
+            StopScope::Owned,
+            &[],
+        );
+        assert!(targets.is_empty());
+        assert_eq!(left_alone.len(), 1);
     }
 
     #[test]

@@ -21,6 +21,17 @@ Past-tense record of shipped changes.
   "smallest (lower quality)" instead of "balanced"), lists them smallest
   first, and shows the size Hugging Face reports next to LocalBox's.
 
+- `localbox stop` now ends only what LocalBox started. A launch records each
+  model server it starts (pid, port and process start time, under
+  `~/.local-llm/state/launched/`), and a stop ends a server only while it still
+  matches its record, so a reused pid or a server started by hand is not
+  touched. Servers and listeners LocalBox did not start are named and left
+  running; `localbox stop --all` stops those too. `purge` and the launch
+  prompt's stop option keep stopping every server. The embedding server is
+  stopped when no session holds a live lease on it and LocalBox or LocalPilot
+  started it; otherwise it keeps running and the stop says which sessions still
+  use it. LocalHub#305.
+
 - Windows: `localbox.exe` links the C runtime statically, so it starts on a
   Windows without the Visual C++ Redistributable; the release checks every
   shipped binary for runtime imports. When a staged llama.cpp build cannot

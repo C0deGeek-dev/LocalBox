@@ -23,6 +23,7 @@ pub mod hf_install;
 pub mod live;
 pub mod manage;
 pub mod migrate;
+pub mod ownership;
 pub mod partials;
 pub mod remove;
 pub mod replay;

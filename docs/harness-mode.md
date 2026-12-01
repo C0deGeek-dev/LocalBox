@@ -156,6 +156,10 @@ that never asked for embeddings, and nothing for a command that is not a session
 — `--version` does not launch a model server. See LocalPilot's
 `docs/localmind-integration.md`.
 
+`localbox stop` stops the embedding server too, but only when no session still
+holds a lease on it (`~/.local-llm/embed-leases/`) and LocalBox or LocalPilot
+started it; with a live lease it stays up and the stop names the sessions.
+
 `embed-serve` and `embed-stop` remain the manual controls, and they win:
 LocalPilot only stops a server **it started**. A server you brought up yourself
 is yours, and a LocalPilot run ending leaves it exactly where it was.

@@ -14,7 +14,8 @@ localbox serve <model> [options]    start the model (and proxy) headless
 localbox serve --again [--proxy-port <p>] [--expect-model <key>] [--json]
                                     start the launch the last serve on this
                                     proxy port saved, with no questions
-localbox stop                       stop every model server and the proxy, and wait for them to exit
+localbox stop [--all]               stop the model servers LocalBox started and its proxy, and wait for them to exit;
+                                    also stops the embedding server when no session uses it; --all includes servers LocalBox did not start
 localbox status                     report serve health and the remedy
 localbox info [model]               list the configured models, or one in detail
 localbox download <model> [--quant <key>] [--vision] [--draft]

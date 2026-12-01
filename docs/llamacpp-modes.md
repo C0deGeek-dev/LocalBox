@@ -115,7 +115,7 @@ localbox launch tbonsai27b --context 64k --vision
 
 localbox status               # serve health (proxy + server) and the remedy
 localbox log                  # tail the most recent server log
-localbox stop                 # stop every llama-server and the proxy
+localbox stop                 # stop the servers LocalBox started and the proxy (--all: every llama-server)
 ```
 
 ---
