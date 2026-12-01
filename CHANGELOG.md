@@ -4,6 +4,11 @@ Past-tense record of shipped changes.
 
 ## Unreleased
 
+- A source checkout's `local-llm/` is the live catalog only with
+  `LOCALBOX_DEV_CATALOG=1`. Before, running `localbox` from the repo root
+  used the checkout's catalog silently, so removing or adding a model there
+  left `~/.local-llm/llm-models.json` — the list LocalPilot and LocalBench
+  read — unchanged.
 - **`localbox remove <model>` deletes one model.** It removes the model's
   downloaded files and its catalog entry; `--quant` narrows it to one quant's
   weights, `--keep-entry` keeps the model listed, `--check` previews. Files

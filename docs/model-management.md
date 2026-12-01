@@ -32,9 +32,11 @@ worth seeing or a field a newer LocalBox reads.
 
 The merge only *adds* missing model keys from the shipped set — an entry you
 already have is never rewritten, and everything else in the file
-(`CommandAliases`, your edits) stays as it was. Note for source checkouts: run
-from a directory outside the repo — inside it, `local-llm/` in the checkout is
-the live catalog by design.
+(`CommandAliases`, your edits) stays as it was. Note for source checkouts: the
+checkout's `local-llm/` is the live catalog only when `LOCALBOX_DEV_CATALOG=1`
+is set and you run from the repo root; otherwise every command, wherever it
+runs, uses `~/.local-llm/llm-models.json` — the same list LocalPilot and
+LocalBench read.
 
 Beside `VisionModule` (a multimodal projector loaded with `--vision`), an
 entry may name a `DraftModule` — a small drafter GGUF in the same repo for

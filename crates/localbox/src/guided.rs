@@ -2439,21 +2439,35 @@ fn choose_unavailable_profile(
     }
 }
 
+/// Environment variable that opts a source checkout's `local-llm/` in as the
+/// live catalog.
+pub const DEV_CATALOG_ENV: &str = "LOCALBOX_DEV_CATALOG";
+
 /// The catalog directory: the installed `~/.local-llm` tree, or a repo
-/// checkout's `local-llm/` when running from source. An empty installed
-/// tree is seeded on first use (the defaults plus the example catalog as
-/// the user's own `llm-models.json`, never overwriting anything).
+/// checkout's `local-llm/` when `LOCALBOX_DEV_CATALOG=1` asks for it. An
+/// empty installed tree is seeded on first use (the defaults plus the example
+/// catalog as the user's own `llm-models.json`, never overwriting anything).
 #[must_use]
 pub fn catalog_dir(home: &Path) -> PathBuf {
+    let opted_in = std::env::var_os(DEV_CATALOG_ENV).is_some_and(|value| value == "1");
+    catalog_dir_with(home, Path::new("local-llm"), opted_in)
+}
+
+/// [`catalog_dir`] with the checkout directory and the opt-in made explicit.
+///
+/// The checkout catalog is opt-in because every other caller (LocalPilot,
+/// LocalBench, a second terminal) reads `~/.local-llm`: picking the checkout
+/// just because the working directory holds one silently edits a different
+/// model list than the one those callers show.
+fn catalog_dir_with(home: &Path, checkout: &Path, opted_in: bool) -> PathBuf {
     let installed = home.join(".local-llm");
     // First run always seeds the user's own tree, so `llm-models.json` exists
     // before anything reads it — no one is ever told to copy a file by hand.
     // Seeding is idempotent and never overwrites, so it is safe every run and
     // independent of the working directory.
     seed_installed_tree(&installed);
-    // A source checkout's `local-llm/` stays the live catalog when developing.
-    if PathBuf::from("local-llm").is_dir() {
-        return PathBuf::from("local-llm");
+    if opted_in && checkout.is_dir() {
+        return checkout.to_path_buf();
     }
     installed
 }
@@ -3733,6 +3747,23 @@ mod tests {
             edited,
             "seeding must not write through a symlink into a working tree"
         );
+    }
+
+    #[test]
+    fn a_checkout_catalog_is_used_only_when_opted_in() {
+        let home = tempfile::tempdir().unwrap();
+        let checkout = tempfile::tempdir().unwrap();
+        let installed = home.path().join(".local-llm");
+        assert_eq!(
+            catalog_dir_with(home.path(), checkout.path(), false),
+            installed
+        );
+        assert_eq!(
+            catalog_dir_with(home.path(), checkout.path(), true),
+            checkout.path()
+        );
+        let missing = checkout.path().join("absent");
+        assert_eq!(catalog_dir_with(home.path(), &missing, true), installed);
     }
 
     #[test]
