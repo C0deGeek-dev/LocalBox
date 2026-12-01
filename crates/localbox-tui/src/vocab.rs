@@ -98,16 +98,35 @@ pub fn memory_label(def: &ModelDef, context_key: &str) -> String {
     }
 }
 
-/// The plain quality hint for a quant name.
+/// The bit width a quant key names: `q4km`, `iq4xs`, `ud-q2kxl`, `i1-q4km`
+/// read their digit after `q`; `bf16`/`f16`/`f32` read as full precision.
+fn quant_bits(lower: &str) -> Option<u8> {
+    if ["bf16", "f16", "f32"]
+        .iter()
+        .any(|full| lower.contains(full))
+    {
+        return Some(16);
+    }
+    lower
+        .as_bytes()
+        .windows(2)
+        .find(|pair| pair[0] == b'q' && pair[1].is_ascii_digit())
+        .map(|pair| pair[1] - b'0')
+}
+
+/// The plain quality hint for a quant name. A key that names its bit width is
+/// graded by it; a named variant (`apex-i-mini`) falls back to its words.
 #[must_use]
 pub fn quality_hint(quant: &str) -> &'static str {
     let lower = quant.to_lowercase();
-    if lower.contains("compact") || lower.contains("mini") || lower.contains("q4") {
-        "smaller & faster"
-    } else if lower.contains("quality") || lower.contains("q6") || lower.contains("q8") {
-        "best quality"
-    } else {
-        "balanced"
+    match quant_bits(&lower) {
+        Some(0..=3) => "smallest (lower quality)",
+        Some(4) => "smaller & faster",
+        Some(5) => "balanced",
+        Some(_) => "best quality",
+        None if lower.contains("compact") || lower.contains("mini") => "smaller & faster",
+        None if lower.contains("quality") => "best quality",
+        None => "balanced",
     }
 }
 
@@ -247,6 +266,26 @@ mod tests {
             quality_label(&def, "apex-i-mini"),
             "smaller & faster · 12.1 GB"
         );
+    }
+
+    #[test]
+    fn the_quality_hint_grades_by_bit_width() {
+        for (quant, hint) in [
+            ("q2kxl", "smallest (lower quality)"),
+            ("UD-Q3_K_XL", "smallest (lower quality)"),
+            ("iq3m", "smallest (lower quality)"),
+            ("iq4xs", "smaller & faster"),
+            ("i1-q4km", "smaller & faster"),
+            ("q5km", "balanced"),
+            ("q6k", "best quality"),
+            ("q80", "best quality"),
+            ("bf16", "best quality"),
+            ("apex-i-mini", "smaller & faster"),
+            ("apex-quality", "best quality"),
+            ("apex-balanced", "balanced"),
+        ] {
+            assert_eq!(quality_hint(quant), hint, "{quant}");
+        }
     }
 
     #[test]

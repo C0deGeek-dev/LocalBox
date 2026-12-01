@@ -839,7 +839,7 @@ fn discovered_quant_row(
     if let Some(gb) = candidate_size_gb(candidate) {
         let fit = localx_llama_core::vram::quant_fit_class(Some(gb), vram);
         row = row
-            .with_fit(format!(" · {gb:.1} GB"), fit)
+            .with_fit(format!(" · {gb:.1} GB{}", hub_size_note(candidate)), fit)
             .with(format!(" · {}", fit.as_str()));
     } else {
         row = row.with(" · size unknown");
@@ -848,6 +848,27 @@ fn discovered_quant_row(
         row = row.with("  [recommended]");
     }
     row
+}
+
+/// LocalBox counts sizes in binary GB (GiB); Hugging Face shows decimal GB.
+/// Name the Hub's figure next to ours so the two pages read as the same file.
+fn hub_size_note(candidate: &localx_llama_core::quant::QuantCandidate) -> String {
+    #[allow(clippy::cast_precision_loss)]
+    candidate.total_size.map_or_else(String::new, |bytes| {
+        format!(" ({:.1} GB on Hugging Face)", bytes as f64 / 1e9)
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn discovered_quant_rows_name_the_hugging_face_size() {
+    let candidate = localx_llama_core::quant::QuantCandidate {
+        key: "iq4xs".to_string(),
+        files: vec!["m-UD-IQ4_XS.gguf".to_string()],
+        total_size: Some(15_733_755_232),
+    };
+    let text = discovered_quant_row(&candidate, 24, false).text();
+    assert!(text.contains("14.7 GB (15.7 GB on Hugging Face)"), "{text}");
 }
 
 fn recommendation_panel(
@@ -865,8 +886,9 @@ fn recommendation_panel(
                 FitClass::Unknown => "has no reliable size estimate",
             };
             format!(
-                "{} ({gb:.1} GB, {} — {reason})",
+                "{} ({gb:.1} GB{}, {} — {reason})",
                 recommended.key,
+                hub_size_note(recommended),
                 fit.as_str()
             )
         }
@@ -913,13 +935,15 @@ fn add_hf_model_flow(chooser: &mut dyn Chooser, home: &Path, vram: i64) -> bool 
         return false;
     };
     let recommended_key = recommended.key.clone();
-    let recommended_index = discovery
-        .candidates
+    // Smallest first, so the list reads as a quality ladder; unknown sizes last.
+    let mut ordered: Vec<&localx_llama_core::quant::QuantCandidate> =
+        discovery.candidates.iter().collect();
+    ordered.sort_by_key(|candidate| (candidate.total_size.is_none(), candidate.total_size));
+    let recommended_index = ordered
         .iter()
         .position(|candidate| candidate.key == recommended_key)
         .unwrap_or(0);
-    let mut rows: Vec<MenuRow> = discovery
-        .candidates
+    let mut rows: Vec<MenuRow> = ordered
         .iter()
         .map(|candidate| discovered_quant_row(candidate, vram, candidate.key == recommended_key))
         .collect();
@@ -942,8 +966,7 @@ fn add_hf_model_flow(chooser: &mut dyn Chooser, home: &Path, vram: i64) -> bool 
         return false;
     }
 
-    let selected_key =
-        (choice < discovery.candidates.len()).then(|| discovery.candidates[choice].key.clone());
+    let selected_key = ordered.get(choice).map(|candidate| candidate.key.clone());
     let default_key = selected_key.as_deref().unwrap_or(&recommended_key);
     let directory = catalog_dir(home);
     let configured = match discovery.configured_projector(&directory) {
