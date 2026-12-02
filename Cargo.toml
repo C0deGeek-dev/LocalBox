@@ -30,7 +30,10 @@ repository = "https://github.com/C0deGeek-dev/LocalBox"
 rust-version = "1.89"
 
 [workspace.lints.rust]
-unsafe_code = "forbid"
+# `deny`, not `forbid`: the one Windows call in `localbox::std_handles` needs an
+# `allow` that `forbid` would reject. The launcher and TUI crates keep their own
+# `#![forbid(unsafe_code)]`, and `localbox` allows it in that one module only.
+unsafe_code = "deny"
 
 [workspace.lints.clippy]
 unwrap_used = "deny"
@@ -43,6 +46,7 @@ serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = "=1.0.150"
 thiserror = "=2.0.9"
 sysinfo = "=0.32.1"
+windows-sys = "=0.61.2"
 sha2 = "=0.10.8"
 fd-lock = "=4.0.4"
 tempfile = "=3.14.0"

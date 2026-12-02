@@ -10,7 +10,10 @@
 //!   machine's memory for a first run.
 //! - [`replay`] — the saved launch `serve --again` starts again unattended.
 
-#![forbid(unsafe_code)]
+#![deny(
+    unsafe_code,
+    reason = "only `std_handles` uses one Win32 call, and it allows it for itself"
+)]
 
 use localx_llama_core::{LauncherVersion, RUNTIME_LLAMACPP, TARGET_LOCALBOX};
 
@@ -28,6 +31,11 @@ pub mod partials;
 pub mod remove;
 pub mod replay;
 pub mod starter;
+#[allow(
+    unsafe_code,
+    reason = "one Win32 call; the function it exports is safe"
+)]
+pub mod std_handles;
 pub mod update;
 
 /// The product version shipped with this build (the repo `VERSION` file).

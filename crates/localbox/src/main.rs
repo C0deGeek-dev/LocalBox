@@ -151,6 +151,15 @@ Options for launch/serve:
 ";
 
 fn main() -> ExitCode {
+    // Windows hands every inheritable handle to a child, so this process's own
+    // standard streams (a caller's pipe in `localbox serve | tee log`) would
+    // reach the model server and proxy left running and keep that caller
+    // waiting until they stop. Commands that show their output still get it:
+    // a child given `Stdio::inherit` is handed a duplicate. A failure here
+    // only brings the old waiting back, so it warns and carries on.
+    if let Err(error) = localbox::std_handles::keep_std_handles_from_children() {
+        eprintln!("Warning: could not keep this terminal's streams from the model server: {error}");
+    }
     let worker = std::thread::Builder::new()
         .name("localbox-main".to_string())
         .stack_size(16 * 1024 * 1024)

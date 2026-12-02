@@ -4,6 +4,16 @@ Past-tense record of shipped changes.
 
 ## Unreleased
 
+- **On Windows, `localbox serve | ...` returns once the model serves.** The
+  model server and the proxy LocalBox leaves running inherited the caller's
+  standard-output pipe, so a caller that read LocalBox's output to its end
+  (`localbox serve | Tee-Object`, or a parent process doing the same) waited
+  until the model server exited. LocalBox now clears the inherit flag on its
+  own standard handles when it starts; a child given `Stdio::inherit` still
+  gets its streams. This needs one Win32 call, so the workspace's
+  `unsafe_code` lint is `deny` rather than `forbid`, and only
+  `localbox::std_handles` allows it; the launcher and TUI crates stay
+  `forbid`. LocalHub#306.
 - A source checkout's `local-llm/` is the live catalog only with
   `LOCALBOX_DEV_CATALOG=1`. Before, running `localbox` from the repo root
   used the checkout's catalog silently, so removing or adding a model there
