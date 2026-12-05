@@ -265,6 +265,17 @@ impl LlamaLauncher {
         self.detect_vision_module(&folder)
     }
 
+    /// Whether a launch of `key` that asks for vision loads a projector: the
+    /// model must have one configured or beside it. A saved tune is chosen by
+    /// this, not by the request alone, because a request for vision on a model
+    /// without a projector launches text-only.
+    #[must_use]
+    pub fn launch_loads_vision(&self, key: &str, requested: bool) -> bool {
+        requested
+            && localx_llama_core::Launcher::model_def(self, key)
+                .is_ok_and(|def| self.expected_vision_module_path(key, &def).is_some())
+    }
+
     /// The configured drafter's expected path, whether downloaded yet or not.
     /// Configured-only: a draft model is never auto-detected from disk — an
     /// arbitrary GGUF beside the model is not a safe drafter guess.

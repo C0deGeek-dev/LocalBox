@@ -26,6 +26,11 @@ pub struct RunProfileQuery<'a> {
     pub context_key: Option<&'a str>,
     /// Only entries for this backend are eligible.
     pub mode: Option<Mode>,
+    /// Only entries measured with (`true`) or without (`false`) a vision
+    /// projector are eligible. A projector takes VRAM a text-only placement
+    /// does not leave free, so every launch sets this; `None` accepts both
+    /// and suits read-only summaries only.
+    pub vision: Option<bool>,
     /// Prefer this tuning profile before score.
     pub preferred_profile: Option<Profile>,
     /// Prefer measurements closest to this VRAM size before score.
@@ -45,6 +50,10 @@ pub enum UnavailableReason {
     UnsupportedTunerVersion,
     /// The store is valid but has no entry satisfying the requested fields.
     NoMatch,
+    /// Entries match every requested field except vision: the saved tunes
+    /// were measured with the projector off and the launch loads it, or the
+    /// reverse. The launch lets llama.cpp fit instead of replaying them.
+    VisionMismatch,
 }
 
 /// Provenance retained when LocalBox carries an older tune's runnable settings
@@ -84,6 +93,7 @@ impl UnavailableReason {
             Self::UnsupportedSchema => "unsupported_schema",
             Self::UnsupportedTunerVersion => "unsupported_tuner_version",
             Self::NoMatch => "no_match",
+            Self::VisionMismatch => "vision_mismatch",
         }
     }
 }
@@ -101,6 +111,8 @@ pub struct RunProfileResolution {
     pub adoption: Option<ProfileAdoption>,
     /// Typed failure when no entry is usable.
     pub unavailable: Option<UnavailableReason>,
+    /// The vision constraint the lookup ran with.
+    pub vision: Option<bool>,
 }
 
 impl RunProfileResolution {
@@ -108,6 +120,15 @@ impl RunProfileResolution {
     #[must_use]
     pub const fn is_tuned(&self) -> bool {
         self.entry.is_some()
+    }
+
+    /// Whether the launch goes ahead with llama.cpp's automatic fit without
+    /// asking: the saved tunes exist but were measured for the other vision
+    /// setting, so replaying them would be wrong and there is nothing to
+    /// decide.
+    #[must_use]
+    pub const fn uses_automatic_fit(&self) -> bool {
+        matches!(self.unavailable, Some(UnavailableReason::VisionMismatch))
     }
 
     /// A visible, actionable warning suitable for CLI and parent processes.
@@ -127,6 +148,17 @@ impl RunProfileResolution {
                 entry.measured_at,
             ));
         }
+        if self.uses_automatic_fit() {
+            return Some(if self.vision == Some(true) {
+                format!(
+                    "No auto-tuned settings with vision for '{key}'; using automatic fit. Auto-tune with Images (vision) on, or run `localbench findbest --model {key} --vision`, to save them."
+                )
+            } else {
+                format!(
+                    "No auto-tuned text-only settings for '{key}' (its saved tunes load the vision projector); using automatic fit. Auto-tune with Images (vision) off, or run `localbench findbest --model {key}`, to save them."
+                )
+            });
+        }
         let reason = match self.unavailable? {
             UnavailableReason::Missing => "no saved tuned profile exists",
             UnavailableReason::Invalid => "the saved tuned profile is invalid",
@@ -138,6 +170,9 @@ impl RunProfileResolution {
             }
             UnavailableReason::NoMatch => {
                 "no saved tuned entry matches the requested quant/context/mode"
+            }
+            UnavailableReason::VisionMismatch => {
+                "saved tuned entries were measured for the other vision setting"
             }
         };
         Some(format!(
@@ -206,6 +241,7 @@ fn matches_query(entry: &TunerEntry, query: RunProfileQuery<'_>) -> bool {
             .context_key
             .is_none_or(|context| entry.context_key == context)
         && query.mode.is_none_or(|mode| entry.mode == mode)
+        && query.vision.is_none_or(|vision| entry.vision == vision)
 }
 
 fn ranked_matches<'a>(
@@ -312,6 +348,7 @@ pub fn resolve_run_profile(
                 superseded: None,
                 adoption: None,
                 unavailable: Some(UnavailableReason::Missing),
+                vision: query.vision,
             };
         }
     };
@@ -324,6 +361,7 @@ pub fn resolve_run_profile(
                 superseded: None,
                 adoption: None,
                 unavailable: Some(UnavailableReason::Invalid),
+                vision: query.vision,
             };
         }
     };
@@ -337,6 +375,7 @@ pub fn resolve_run_profile(
                 superseded: None,
                 adoption: None,
                 unavailable: Some(UnavailableReason::Invalid),
+                vision: query.vision,
             };
         }
     };
@@ -347,6 +386,7 @@ pub fn resolve_run_profile(
             superseded: None,
             adoption: None,
             unavailable: Some(UnavailableReason::UnsupportedSchema),
+            vision: query.vision,
         };
     }
     let selected = select_run_profile_with_index(&store, query);
@@ -370,6 +410,19 @@ pub fn resolve_run_profile(
         .any(|candidate| matches_query(candidate, query))
     {
         Some(UnavailableReason::UnsupportedTunerVersion)
+    } else if query.vision.is_some()
+        && store.entries.iter().any(|candidate| {
+            candidate.measurement_supported()
+                && matches_query(
+                    candidate,
+                    RunProfileQuery {
+                        vision: None,
+                        ..query
+                    },
+                )
+        })
+    {
+        Some(UnavailableReason::VisionMismatch)
     } else {
         Some(UnavailableReason::NoMatch)
     };
@@ -379,6 +432,7 @@ pub fn resolve_run_profile(
         entry,
         superseded,
         adoption,
+        vision: query.vision,
     }
 }
 
@@ -758,6 +812,7 @@ mod tests {
             trial_count: None,
             gpu_names: None,
             llamacpp_build: None,
+            vision: false,
         }
     }
 
@@ -829,6 +884,86 @@ mod tests {
             resolve_run_profile(home.path(), "model", RunProfileQuery::default()).unavailable,
             Some(UnavailableReason::Invalid)
         );
+    }
+
+    #[test]
+    fn a_vision_launch_never_replays_a_text_tune_nor_a_text_launch_a_vision_tune() {
+        let home = tempfile::tempdir().unwrap();
+        let text = entry("q8", 90.0, Profile::Balanced, 24);
+        let mut vision = entry("q8", 60.0, Profile::Balanced, 24);
+        vision.vision = true;
+        vision.overrides.n_cpu_moe = Some(30);
+        write_store(home.path(), vec![text, vision]);
+        let query = |vision| RunProfileQuery {
+            quant: Some("q8"),
+            context_key: Some("64k"),
+            mode: Some(Mode::Native),
+            vision,
+            ..RunProfileQuery::default()
+        };
+
+        let with_vision = resolve_run_profile(home.path(), "model", query(Some(true)));
+        let picked = with_vision.entry.unwrap();
+        assert!(picked.vision);
+        assert_eq!(picked.overrides.n_cpu_moe, Some(30));
+
+        let text_only = resolve_run_profile(home.path(), "model", query(Some(false)));
+        assert!(!text_only.entry.unwrap().vision);
+
+        // A read-only summary accepts both and ranks by score.
+        let any = resolve_run_profile(home.path(), "model", query(None));
+        assert_eq!(any.entry.unwrap().score, 90.0);
+    }
+
+    #[test]
+    fn a_vision_launch_with_only_text_tunes_falls_back_to_automatic_fit() {
+        let home = tempfile::tempdir().unwrap();
+        write_store(home.path(), vec![entry("q8", 90.0, Profile::Balanced, 24)]);
+        let query = |quant, vision| RunProfileQuery {
+            quant: Some(quant),
+            vision: Some(vision),
+            ..RunProfileQuery::default()
+        };
+
+        let resolution = resolve_run_profile(home.path(), "model", query("q8", true));
+        assert!(!resolution.is_tuned());
+        assert_eq!(
+            resolution.unavailable,
+            Some(UnavailableReason::VisionMismatch)
+        );
+        assert!(resolution.uses_automatic_fit());
+        let warning = resolution.warning("model").unwrap();
+        assert!(
+            warning.starts_with(
+                "No auto-tuned settings with vision for 'model'; using automatic fit."
+            ),
+            "{warning}"
+        );
+        assert!(
+            warning.contains("findbest --model model --vision"),
+            "{warning}"
+        );
+        // Applying the resolution leaves the launch untuned, so llama.cpp fits it.
+        let mut request = LaunchRequest::new("model", "", Mode::Native);
+        resolution.apply_to_request(&mut request, false, false, false);
+        assert_eq!(request.params.n_gpu_layers, None);
+        assert_eq!(request.params.n_cpu_moe, None);
+
+        // Only a vision difference counts: another quant is a plain no-match.
+        let other = resolve_run_profile(home.path(), "model", query("q4", true));
+        assert_eq!(other.unavailable, Some(UnavailableReason::NoMatch));
+        assert!(!other.uses_automatic_fit());
+
+        // The reverse: only a vision tune saved, launching text-only.
+        let mut vision = entry("q8", 60.0, Profile::Balanced, 24);
+        vision.vision = true;
+        write_store(home.path(), vec![vision]);
+        let reverse = resolve_run_profile(home.path(), "model", query("q8", false));
+        assert_eq!(reverse.unavailable, Some(UnavailableReason::VisionMismatch));
+        assert!(reverse
+            .warning("model")
+            .unwrap()
+            .starts_with("No auto-tuned text-only settings for 'model'"));
     }
 
     #[test]

@@ -41,8 +41,12 @@ localbench findbest --model q36plus --context 64k --budget 20
 # Measure without saving a profile
 localbench findbest --model q36plus --context 64k --no-save
 
+# Tune with the vision projector loaded in every trial (fetched first); the
+# winner is saved as a vision entry and replays only on vision launches
+localbench findbest --model q36plus --context 64k --vision
+
 # Cache control. Decisive measurements persist across runs in a fingerprinted
-# trial cache (tuner/trial-cache-<key>[-<context>].json); a repeated or
+# trial cache (tuner/trial-cache-<key>[-<context>][-vision].json); a repeated or
 # interrupted tune reuses them. The cache invalidates itself — naming the
 # differing fields — when anything shaping a measurement changes (model file,
 # chat protocol/template, session defaults, runs, optimize goal, tuner version,
@@ -71,8 +75,8 @@ cache types are only runtime encodings.
 **Replaying the saved best:**
 
 The guided launcher (`localbox`) replays a saved profile automatically when
-auto-tune is on: the entry is matched on quant, context key, and mode, with
-the wanted profile first, then the nearest measured VRAM, then score. An
+auto-tune is on: the entry is matched on quant, context key, mode, and vision,
+with the wanted profile first, then the nearest measured VRAM, then score. An
 unspecified guided quant or context does not restrict the lookup: the selected
 entry supplies that launch value. Explicit quant/context choices still require
 a match. A successful saved guided tune updates the next launch choices to the
@@ -90,6 +94,15 @@ choice, fallback still fails closed; a mixed store still selects a matching
 version-5 entry and never offers adoption. `models --json` reports tuned entries
 with `origin: "measured"` or `origin: "adopted"` so the distinction remains
 visible.
+
+A launch that loads a vision projector replays only an entry tuned with vision
+on, and a text launch only a text entry: the projector's VRAM would push a full
+text placement out of memory. When the saved entries were all measured with
+the other vision setting, LocalBox launches without them, lets llama.cpp fit,
+and says so ("No auto-tuned settings with vision for '<key>'; using automatic
+fit."). The guided Auto-tune screen's **Images (vision)** row starts at the
+model's saved Images (vision) toggle and passes `--vision` when on; a saved
+vision tune turns Images (vision) on for the next Launch now.
 
 Before handing a session to an agent, LocalBox sends a tiny `/v1/messages`
 smoke request through the same route the agent will use. The smoke must

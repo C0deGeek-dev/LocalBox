@@ -1756,6 +1756,9 @@ struct TuneChoices {
     quant: usize,
     /// Index into the model's context list; starts at the plan's context.
     context: usize,
+    /// Load the vision projector in every trial and save a vision entry;
+    /// starts at the model's saved Images (vision) launch toggle.
+    vision: bool,
     /// Index into [`TUNE_BUDGETS`].
     budget: usize,
     /// Index into [`TUNE_RUNS`].
@@ -1854,6 +1857,10 @@ const TUNE_RUNS: &[(&str, &str, &str)] = &[
         "Extra steady — 5 repeats, slowest but most reliable numbers",
     ),
 ];
+const TUNE_VISION: &[&str] = &[
+    "Off — tune text-only; replays on launches with Images (vision) off",
+    "On — load the vision module in every trial; replays on launches with Images (vision) on",
+];
 const TUNE_MEASUREMENTS: &[&str] = &[
     "Reuse cached results — skip measurements already taken in earlier tunes",
     "Fresh — ignore the cache and measure everything again",
@@ -1906,6 +1913,10 @@ Auto-tune settings:
 \x20                replays on launches with the same Quality.\n\
 \x20 Memory       – the conversation size to measure at; also part of\n\
 \x20                what the winner replays on.\n\
+\x20 Images       – tune with the vision module loaded. It takes GPU\n\
+\x20                memory, so a vision winner replays only on launches\n\
+\x20                with Images (vision) on, and a text winner only on\n\
+\x20                launches with it off.\n\
 \x20 Trials       – how many setting combinations to try. More finds a\n\
 \x20                better winner but takes longer.\n\
 \x20 Runs         – repeats per measurement for steadier numbers.\n\
@@ -1915,10 +1926,11 @@ Auto-tune settings:
 \x20                preview that saves nothing.\n\
 \n\
 KV-cache variants and GPU offload are explored automatically inside the\n\
-tune. Images/vision do not affect it.";
+tune.";
 
-/// Carry the settings a saved tune was measured at into the launch plan, so
-/// "Launch now" asks for the entry `localbench` just wrote. A `both`-profile
+/// Carry the settings a saved tune was measured at — quant, context, engine
+/// and Images (vision) — into the launch plan, so "Launch now" asks for the
+/// entry `localbench` just wrote. A `both`-profile
 /// run writes one winner per profile, so it leaves the preference alone, and a
 /// catalog-locked engine is never overridden.
 fn adopt_tuned_choices(
@@ -1933,6 +1945,7 @@ fn adopt_tuned_choices(
         overrides.quant = Some(quant.to_string());
     }
     overrides.context_key = Some(context.to_string());
+    overrides.vision = Some(choices.vision);
     if required_mode.is_none() {
         overrides.mode = Some(mode);
     }
@@ -1975,6 +1988,7 @@ fn auto_tune_flow(
         engine: engine_default,
         quant: quant_default,
         context: context_default,
+        vision: plan.vision,
         budget: 0,
         runs: 0,
         fresh: false,
@@ -2019,6 +2033,10 @@ fn auto_tune_flow(
             )),
             MenuRow::plain(format!("Quality:       {quant_value}")),
             MenuRow::plain(format!("Memory:        {context_value}")),
+            MenuRow::plain(format!(
+                "Images (vision): {}",
+                if choices.vision { "on" } else { "off" }
+            )),
             MenuRow::plain(format!("Trials:        {}", TUNE_BUDGETS[choices.budget].0)),
             MenuRow::plain(format!("Runs:          {}", TUNE_RUNS[choices.runs].0)),
             MenuRow::plain(format!(
@@ -2126,6 +2144,18 @@ fn auto_tune_flow(
                 }
             }
             5 => {
+                let options = TUNE_VISION.iter().map(|t| MenuRow::plain(*t)).collect();
+                if let Some(i) = pick_option(
+                    chooser,
+                    "Images (vision)",
+                    options,
+                    usize::from(choices.vision),
+                    Some(usize::from(plan.vision)),
+                ) {
+                    choices.vision = i == 1;
+                }
+            }
+            6 => {
                 let options = TUNE_BUDGETS
                     .iter()
                     .map(|(_, _, desc)| MenuRow::plain(*desc))
@@ -2134,7 +2164,7 @@ fn auto_tune_flow(
                     choices.budget = i;
                 }
             }
-            6 => {
+            7 => {
                 let options = TUNE_RUNS
                     .iter()
                     .map(|(_, _, desc)| MenuRow::plain(*desc))
@@ -2143,7 +2173,7 @@ fn auto_tune_flow(
                     choices.runs = i;
                 }
             }
-            7 => {
+            8 => {
                 let options = TUNE_MEASUREMENTS
                     .iter()
                     .map(|t| MenuRow::plain(*t))
@@ -2158,7 +2188,7 @@ fn auto_tune_flow(
                     choices.fresh = i == 1;
                 }
             }
-            8 => {
+            9 => {
                 let options = TUNE_SAVE.iter().map(|t| MenuRow::plain(*t)).collect();
                 if let Some(i) = pick_option(
                     chooser,
@@ -2170,8 +2200,8 @@ fn auto_tune_flow(
                     choices.save = i == 0;
                 }
             }
-            9 => chooser.notice(TUNE_GLOSSARY),
-            10 => break,
+            10 => chooser.notice(TUNE_GLOSSARY),
+            11 => break,
             _ => return,
         }
     }
@@ -2183,35 +2213,7 @@ fn auto_tune_flow(
     let mode = TUNE_ENGINES[choices.engine].1;
     let quant = quants.get(choices.quant).cloned().unwrap_or_default();
     let context = contexts.get(choices.context).cloned().unwrap_or_default();
-    let mut args = vec![
-        "findbest".to_string(),
-        "--model".to_string(),
-        key.to_string(),
-        "--mode".to_string(),
-        mode.as_str().to_string(),
-        "--budget".to_string(),
-        TUNE_BUDGETS[choices.budget].1.to_string(),
-        "--runs".to_string(),
-        TUNE_RUNS[choices.runs].1.to_string(),
-        "--profile".to_string(),
-        TUNE_PROFILES[choices.profile].1.to_string(),
-        "--optimize".to_string(),
-        TUNE_WORKLOADS[choices.workload].1.to_string(),
-    ];
-    if !context.trim().is_empty() {
-        args.push("--context".to_string());
-        args.push(context.clone());
-    }
-    if !quant.trim().is_empty() {
-        args.push("--quant".to_string());
-        args.push(quant.clone());
-    }
-    if choices.fresh {
-        args.push("--no-cache".to_string());
-    }
-    if !choices.save {
-        args.push("--no-save".to_string());
-    }
+    let args = findbest_args(key, mode, &quant, &context, &choices);
 
     match crate::exec::run_interactive("localbench", &args) {
         Ok(status) if status.success() => {
@@ -2238,13 +2240,59 @@ fn auto_tune_flow(
     }
 }
 
-/// The saved-profile lookup for one guided plan. Only fields the plan really
+/// The `localbench findbest` arguments for the Auto-tune choices.
+fn findbest_args(
+    key: &str,
+    mode: Mode,
+    quant: &str,
+    context: &str,
+    choices: &TuneChoices,
+) -> Vec<String> {
+    let mut args = vec![
+        "findbest".to_string(),
+        "--model".to_string(),
+        key.to_string(),
+        "--mode".to_string(),
+        mode.as_str().to_string(),
+        "--budget".to_string(),
+        TUNE_BUDGETS[choices.budget].1.to_string(),
+        "--runs".to_string(),
+        TUNE_RUNS[choices.runs].1.to_string(),
+        "--profile".to_string(),
+        TUNE_PROFILES[choices.profile].1.to_string(),
+        "--optimize".to_string(),
+        TUNE_WORKLOADS[choices.workload].1.to_string(),
+    ];
+    if !context.trim().is_empty() {
+        args.push("--context".to_string());
+        args.push(context.to_string());
+    }
+    if !quant.trim().is_empty() {
+        args.push("--quant".to_string());
+        args.push(quant.to_string());
+    }
+    if choices.vision {
+        args.push("--vision".to_string());
+    }
+    if choices.fresh {
+        args.push("--no-cache".to_string());
+    }
+    if !choices.save {
+        args.push("--no-save".to_string());
+    }
+    args
+}
+
+/// The saved-profile lookup for one guided plan. `vision` is whether the
+/// launch really loads a projector; a vision launch never replays a text-only
+/// tune, nor a text launch a vision one. Only fields the plan really
 /// pins constrain it, as on the CLI path: a blank quant or context means "the
 /// catalog default", a spelling no stored entry carries, so constraining on it
 /// rejected every saved tune and reported the model as untuned.
 #[must_use]
-fn profile_query_for_plan(plan: &GuidedPlan, vram: i64) -> RunProfileQuery<'_> {
+fn profile_query_for_plan(plan: &GuidedPlan, vram: i64, vision: bool) -> RunProfileQuery<'_> {
     RunProfileQuery {
+        vision: Some(vision),
         quant: (!plan.quant.trim().is_empty()).then_some(plan.quant.as_str()),
         context_key: (!plan.context_key.trim().is_empty()).then_some(plan.context_key.as_str()),
         mode: Some(plan.mode),
@@ -2274,10 +2322,18 @@ fn launch_guided(
         }
     };
     let vram = i64::from(localx_llama_core::Launcher::vram_gb(&launcher));
-    let mut profile = plan
-        .use_auto_best
-        .then(|| resolve_run_profile(home, &plan.model_key, profile_query_for_plan(plan, vram)));
-    if let Some(unavailable) = profile.as_mut().filter(|profile| !profile.is_tuned()) {
+    let vision = launcher.launch_loads_vision(&plan.model_key, plan.vision);
+    let mut profile = plan.use_auto_best.then(|| {
+        resolve_run_profile(
+            home,
+            &plan.model_key,
+            profile_query_for_plan(plan, vram, vision),
+        )
+    });
+    if let Some(unavailable) = profile
+        .as_mut()
+        .filter(|profile| !profile.is_tuned() && !profile.uses_automatic_fit())
+    {
         if !choose_unavailable_profile(chooser, &plan.model_key, unavailable) {
             return false;
         }
@@ -2287,6 +2343,15 @@ fn launch_guided(
     // downloads, server spawn, and the agent all write plain lines from here.
     chooser.release();
     chooser.notice(&format!("Launching {} …", plan.model_key));
+    // Tunes saved only for the other vision setting are not replayed and
+    // there is nothing to ask: say so, and llama.cpp fits the launch.
+    if let Some(note) = profile
+        .as_ref()
+        .filter(|profile| profile.uses_automatic_fit())
+        .and_then(|profile| profile.warning(&plan.model_key))
+    {
+        chooser.notice(&note);
+    }
     let entry = profile.as_ref().and_then(|profile| profile.entry.as_ref());
     let (mut request, agent) = request_from_guided(plan, entry);
     // The same finalization as the CLI path: settings-file params under any
@@ -3196,6 +3261,7 @@ mod tests {
             trial_count: None,
             gpu_names: None,
             llamacpp_build: None,
+            vision: false,
         }
     }
 
@@ -3261,6 +3327,7 @@ mod tests {
             engine: 0,
             quant: 0,
             context: 0,
+            vision: false,
             budget: 0,
             runs: 0,
             fresh: false,
@@ -3289,7 +3356,11 @@ mod tests {
         // model other than the saved recipe's own model resolves to.
         let plan = guided("i1-q4km", "", Mode::Turboquant);
 
-        let resolved = resolve_run_profile(home.path(), "m", profile_query_for_plan(&plan, 24));
+        let resolved = resolve_run_profile(
+            home.path(),
+            "m",
+            profile_query_for_plan(&plan, 24, plan.vision),
+        );
 
         assert!(resolved.is_tuned(), "{:?}", resolved.unavailable);
         assert_eq!(resolved.entry.unwrap().context_key, "256k");
@@ -3328,7 +3399,11 @@ mod tests {
             },
         );
         let plan = guided("", "", Mode::Native);
-        let resolved = resolve_run_profile(home.path(), "m", profile_query_for_plan(&plan, 24));
+        let resolved = resolve_run_profile(
+            home.path(),
+            "m",
+            profile_query_for_plan(&plan, 24, plan.vision),
+        );
         let selected = resolved.entry.as_ref().unwrap();
         assert_eq!(selected.profile, Profile::Balanced);
         let catalog_models = serde_json::from_value(serde_json::json!({"Models": {
@@ -3380,7 +3455,11 @@ mod tests {
         write_profile_store(home.path(), &store);
         let plan = guided("i1-q4km", "32k", Mode::Turboquant);
 
-        let resolved = resolve_run_profile(home.path(), "m", profile_query_for_plan(&plan, 24));
+        let resolved = resolve_run_profile(
+            home.path(),
+            "m",
+            profile_query_for_plan(&plan, 24, plan.vision),
+        );
 
         assert!(!resolved.is_tuned());
         assert_eq!(
@@ -3430,6 +3509,55 @@ mod tests {
     }
 
     #[test]
+    fn the_images_choice_reaches_findbest_and_the_launch_plan() {
+        let mut choices = tune_choices(0);
+        let text = findbest_args("m", Mode::Native, "q8-0", "256k", &choices);
+        assert!(!text.iter().any(|arg| arg == "--vision"), "{text:?}");
+
+        choices.vision = true;
+        let vision = findbest_args("m", Mode::Native, "q8-0", "256k", &choices);
+        assert!(vision.iter().any(|arg| arg == "--vision"), "{vision:?}");
+
+        // Launch now asks for the vision entry the tune just saved.
+        let mut overrides = PlanOverrides::default();
+        adopt_tuned_choices(&mut overrides, &choices, "q8-0", "256k", Mode::Native, None);
+        assert_eq!(overrides.vision, Some(true));
+    }
+
+    #[test]
+    fn a_guided_vision_launch_skips_text_tunes_and_needs_no_fallback_choice() {
+        let home = tempfile::tempdir().unwrap();
+        write_profile_store(
+            home.path(),
+            &TunerBestConfig {
+                schema: 1,
+                key: "m".to_string(),
+                vram_gb: Some(24),
+                entries: vec![entry(
+                    "q8-0",
+                    "256k",
+                    Mode::Native,
+                    24,
+                    Profile::Balanced,
+                    300.0,
+                )],
+            },
+        );
+        let plan = guided("q8-0", "256k", Mode::Native);
+
+        let text = resolve_run_profile(home.path(), "m", profile_query_for_plan(&plan, 24, false));
+        assert!(text.is_tuned());
+
+        let vision = resolve_run_profile(home.path(), "m", profile_query_for_plan(&plan, 24, true));
+        assert!(!vision.is_tuned());
+        assert!(vision.uses_automatic_fit());
+        assert!(vision
+            .warning("m")
+            .unwrap()
+            .contains("No auto-tuned settings with vision"));
+    }
+
+    #[test]
     fn a_superseded_tune_gets_the_three_row_adopt_menu_and_continues_tuned() {
         let home = tempfile::tempdir().unwrap();
         let mut older = entry("q4", "64k", Mode::Native, 24, Profile::Balanced, 300.0);
@@ -3448,6 +3576,7 @@ mod tests {
                 quant: Some("q4"),
                 context_key: Some("64k"),
                 mode: Some(Mode::Native),
+                vision: Some(false),
                 preferred_profile: Some(Profile::Balanced),
                 vram_gb: Some(24),
             },

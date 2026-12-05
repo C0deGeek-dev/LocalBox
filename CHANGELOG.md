@@ -4,6 +4,18 @@ Past-tense record of shipped changes.
 
 ## Unreleased
 
+- **A vision launch no longer replays a text-only tune.** The saved-profile
+  lookup now matches on vision too: a launch that loads the projector replays
+  only an entry tuned with vision on, and a text launch only a text entry.
+  With only the other kind saved, LocalBox launches without tuned settings,
+  lets llama.cpp fit, and says so ("No auto-tuned settings with vision …;
+  using automatic fit") instead of asking. Before, a 256k text tune
+  (`--n-cpu-moe 25`, batch 2048) replayed with the 861 MiB projector and
+  failed with `cudaMalloc failed: out of memory`.
+- **Auto-tune has an Images (vision) setting.** It starts at the model's
+  saved Images (vision) toggle and runs `localbench findbest --vision` when
+  on; a saved vision tune turns Images (vision) on for the next Launch now.
+
 - **`qwen4` parser for Qwen4 models.** One catalog entry serves both
   thinking modes: a default launch uses the model card's non-thinking
   samplers (temperature 0.7, top_p 0.8, presence penalty 1.5) and

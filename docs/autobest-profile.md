@@ -54,14 +54,21 @@ entry is matched at launch time using:
 Entries also record `contextTokens` as provenance for the resolved `num_ctx`;
 `contextKey` remains the launch-time match key.
 
-Vision and text-only profiles are not interchangeable (the mmproj module shifts
-VRAM use and behaviour), so an exact `vision` match is always preferred. Because
-no current tuning path records a vision-tuned entry, a vision launch
-(--vision) would otherwise never match. To keep AutoBest usable, a vision
-launch falls back to the matching text-only tune and prints a warning that the
-tune was measured without the mmproj (so VRAM headroom is tighter — raise
-`--n-cpu-moe` or launch without vision if you hit OOM). A non-vision launch is
-unaffected and only matches text-only entries.
+Vision and text-only profiles are not interchangeable: the mmproj module takes
+VRAM that a text-only placement leaves for the model, so a text tune that fills
+the GPU runs out of memory when it is replayed with vision on. A launch that
+loads the projector (`--vision`, or Images (vision) on in the guided launcher,
+on a model that has one) replays only `vision: true` entries; every other
+launch replays only text-only entries. Tune with vision using
+`localbench findbest --model <key> --vision`, or the Auto-tune screen's
+**Images (vision)** row.
+
+When entries match the launch on everything except `vision`, LocalBox does not
+replay them and does not ask: it launches without AutoBest settings, lets
+llama.cpp fit the model, and says so — for a vision launch, "No auto-tuned
+settings with vision for '<key>'; using automatic fit." The typed reason is
+`vision_mismatch`. Only `--auto-best`, which demands a tuned profile, still
+cancels the launch.
 
 Entries must include an `overrides` object whose keys map onto the
 server-argument builder's parameters. The currently accepted tuning override keys are:

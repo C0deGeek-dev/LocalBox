@@ -362,6 +362,7 @@ fn build_request(
                 quant: explicit_quant.then_some(request.quant.as_deref()).flatten(),
                 context_key: explicit_context.then_some(request.context_key.as_str()),
                 mode: (explicit_mode || required_mode.is_some()).then_some(request.mode),
+                vision: Some(launcher.launch_loads_vision(&request.key, request.use_vision)),
                 preferred_profile: preferred.or_else(|| {
                     launcher
                         .inkling2_runtime_root(&request.key)
@@ -470,7 +471,10 @@ fn confirm_profile_fallback_with_terminal(
     if has_flag(args, "--auto-best") {
         return Err("--auto-best requires a usable tuned profile; launch cancelled".to_string());
     }
-    if has_flag(args, "--allow-untuned") || has_flag(args, "--dry-run") {
+    if profile.uses_automatic_fit()
+        || has_flag(args, "--allow-untuned")
+        || has_flag(args, "--dry-run")
+    {
         return Ok(());
     }
     if !stdin_is_terminal {
@@ -3758,6 +3762,68 @@ mod tests {
             false,
         )
         .is_ok());
+    }
+
+    #[test]
+    fn a_vision_launch_never_replays_a_text_tune_and_goes_ahead_with_automatic_fit() {
+        let home = tempfile::tempdir().unwrap();
+        let tuner = home.path().join(".local-llm").join("tuner");
+        std::fs::create_dir_all(&tuner).unwrap();
+        std::fs::write(
+            tuner.join("best-model.json"),
+            r#"{
+                "schema":1,"key":"model","entries":[{
+                    "quant":"q8","contextKey":"256k","mode":"native","vramGB":24,
+                    "prompt_length":"short","profile":"balanced","score":42.0,
+                    "scoreUnit":"tok/s","args":[],
+                    "overrides":{"NGpuLayers":999,"NCpuMoe":25,"BatchSize":2048},
+                    "measured_at":"2026-12-05T00:00:00Z","tuner_version":$CURRENT,
+                    "vision":false
+                }]
+            }"#
+            .replace(
+                "$CURRENT",
+                &localx_llama_core::CURRENT_TUNER_VERSION.to_string(),
+            ),
+        )
+        .unwrap();
+        let catalog = localbox_launcher::catalog::Catalog::from_layers(
+            &serde_json::Map::new(),
+            &serde_json::from_str(
+                r#"{"Models":{"model":{"Repo":"o/m","VisionModule":"mmproj-BF16.gguf"}}}"#,
+            )
+            .unwrap(),
+            &serde_json::from_value(serde_json::json!({
+                "LlamaCppGgufRoot": home.path().join("models").to_string_lossy(),
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let launcher = LlamaLauncher::new(catalog, "0.0.0", home.path(), 24);
+
+        let (text, profile) = build_request(&[], "model", home.path(), &launcher, false).unwrap();
+        assert!(profile.unwrap().is_tuned());
+        assert_eq!(text.params.n_cpu_moe, Some(25));
+
+        let (vision, profile) =
+            build_request(&args(&["--vision"]), "model", home.path(), &launcher, false).unwrap();
+        let profile = profile.unwrap();
+        assert!(!profile.is_tuned(), "a text-only tune must not replay");
+        assert!(profile.uses_automatic_fit());
+        assert_eq!(vision.params.n_gpu_layers, None);
+        assert_eq!(vision.params.n_cpu_moe, None);
+        // Nothing to decide, so even a non-interactive launch goes ahead…
+        assert!(
+            confirm_profile_fallback_with_terminal(&[], "model", Some(&profile), false).is_ok()
+        );
+        // …unless the caller demanded a tuned profile.
+        assert!(confirm_profile_fallback_with_terminal(
+            &args(&["--auto-best"]),
+            "model",
+            Some(&profile),
+            false
+        )
+        .is_err());
     }
 
     #[test]

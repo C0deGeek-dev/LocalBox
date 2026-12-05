@@ -60,6 +60,6 @@ reqwest = { version = "=0.12.11", features = ["json", "stream", "rustls-tls"], d
 # lifecycle normalization required by Prism's llama.cpp fork, the engine mode
 # set with mtpturbo retired, and HF quant discovery that keeps MTP patch sets
 # and projector/draft-head files out of the quant list.
-localx-llama-core = { git = "https://github.com/C0deGeek-dev/localx-llama.git", rev = "7f52ff1edf2687bd1da74c3c1f001416259c29e2" }
-localx-llama-runtime = { git = "https://github.com/C0deGeek-dev/localx-llama.git", rev = "7f52ff1edf2687bd1da74c3c1f001416259c29e2" }
+localx-llama-core = { git = "https://github.com/C0deGeek-dev/localx-llama.git", rev = "836fe08e144752919ccc9bb7de6b59be1535971d" }
+localx-llama-runtime = { git = "https://github.com/C0deGeek-dev/localx-llama.git", rev = "836fe08e144752919ccc9bb7de6b59be1535971d" }
 

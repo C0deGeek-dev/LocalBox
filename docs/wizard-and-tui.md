@@ -27,8 +27,11 @@ pick a model  →  read the summary  →  confirm  →  launch  →  return
   engine/KV choices while on; manual KV settings only fill gaps the profile
   left.
   When quant or context is unspecified, the saved profile supplies it; explicitly
-  selected values must still match. After a successful saved auto-tune, Launch now
-  uses the quant, context, engine and profile just tuned. Preview and failed runs
+  selected values must still match. The auto-tune screen's Images (vision) row
+  starts at the model's vision toggle; a vision launch replays only a tune made
+  with vision on (and a text launch only a text tune), and with none it lets
+  llama.cpp fit and says so. After a successful saved auto-tune, Launch now
+  uses the quant, context, engine, Images (vision) setting and profile just tuned. Preview and failed runs
   leave the launch choices unchanged; catalog engine locks remain in force.
   A catalog `RequiredMode` locks the engine row with an explanation, which
   prevents low-bit models such as Ternary Bonsai from starting on an
