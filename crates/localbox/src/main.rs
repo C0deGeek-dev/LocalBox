@@ -389,6 +389,11 @@ fn build_request(
             explicit_quant,
             explicit_context,
         );
+        if let Some(warning) = localbox::exec::probe_vram_free_gb()
+            .and_then(|free_gb| profile.vram_warning(free_gb * 1024.0))
+        {
+            eprintln!("Warning: {warning}");
+        }
     }
 
     // Settings are the lowest precedence (an AutoBest profile or a flag already

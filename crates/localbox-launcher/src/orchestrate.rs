@@ -9,7 +9,7 @@
 
 use std::path::PathBuf;
 
-use localx_llama_core::args::{build_llama_server_args, LaunchParams};
+use localx_llama_core::args::{build_llama_server_args, LaunchParams, MTP_SPEC_TYPES};
 use localx_llama_core::{LauncherError, Mode};
 
 use crate::env::{claude_env_plan, EnvPlanInputs};
@@ -84,7 +84,19 @@ impl LaunchRequest {
         let params = &mut self.params;
         params.parallel = params.parallel.or(overlay.parallel);
         params.cache_reuse = params.cache_reuse.or(overlay.cache_reuse);
-        params.n_cpu_moe = params.n_cpu_moe.or(overlay.n_cpu_moe);
+        // A tuned or explicit MoE placement is taken whole: settings fill in
+        // the expert placement only when nothing above chose one, so a tuned
+        // layer split never picks up a settings-file `--cpu-moe` (a conflict)
+        // or a cache sized for another placement.
+        let placed = params.n_cpu_moe.is_some()
+            || params.cpu_moe.is_some()
+            || params.moe_cache_mib.is_some();
+        if !placed {
+            params.n_cpu_moe = overlay.n_cpu_moe;
+            params.cpu_moe = overlay.cpu_moe;
+            params.moe_cache_mib = overlay.moe_cache_mib;
+            params.moe_cache_cpu_share = params.moe_cache_cpu_share.or(overlay.moe_cache_cpu_share);
+        }
         params.mlock = params.mlock.or(overlay.mlock);
         params.no_mmap = params.no_mmap.or(overlay.no_mmap);
         if params.parallel.is_none() {
@@ -239,7 +251,14 @@ pub fn plan_launch(
     };
     let vision_module_downloaded = vision_module.as_ref().is_some_and(|path| path.is_file());
 
-    let draft_module = if request.use_draft {
+    // A separate MTP head belongs to the model: a catalog MTP spec-type with a
+    // `DraftModule` loads it on every launch, like an MTP head built into the
+    // GGUF. Other drafters stay opt-in (`--draft`).
+    let mtp_head = def.draft_module.is_some()
+        && def.spec_type.as_deref().is_some_and(|spec| {
+            MTP_SPEC_TYPES.contains(&spec.trim().to_ascii_lowercase().as_str())
+        });
+    let draft_module = if request.use_draft || mtp_head {
         let resolved = launcher.expected_draft_module_path(&request.key, &def);
         if resolved.is_none() {
             notes.push(format!(
@@ -275,12 +294,15 @@ pub fn plan_launch(
                     fit: true,
                     load_mode: true,
                     lazy_mode: true,
+                    moe_cache: true,
+                    moe_cache_cpu_share: true,
                 }
             }
         },
     );
     params.load_flags = capabilities.load_flags();
     params.auto_fit = capabilities.fit;
+    params.moe_cache_support = capabilities.moe_cache_support();
     params.vision_module_path = vision_module
         .as_ref()
         .and_then(|p| p.to_str().map(str::to_string));
@@ -295,6 +317,7 @@ pub fn plan_launch(
                 .is_some_and(crate::catalog::is_dspark_gguf)
         });
     if dspark {
+        params.spec_type = Some("draft-dspark".to_string());
         params.spec_draft_n_max.get_or_insert(3);
     }
     params.fit_target_mib = fit_target_mib(
@@ -316,16 +339,6 @@ pub fn plan_launch(
         &params,
     )
     .map_err(|e| LauncherError::Unavailable(e.to_string()))?;
-    if dspark {
-        // The shared builder treats external drafters as draft-simple.
-        // Replace its generated spec type before any raw argument overrides.
-        if let Some(i) = argv
-            .windows(2)
-            .position(|pair| pair == ["--spec-type", "draft-simple"])
-        {
-            argv[i + 1] = "draft-dspark".to_string();
-        }
-    }
     if omit_default_gpu_layers {
         if let Some(index) = argv.iter().position(|arg| arg == "-ngl") {
             argv.drain(index..index + 2);
@@ -463,6 +476,16 @@ mod tests {
                     "Contexts": { "": 65536 },
                     "ExtraArgs": ["-fit", "on", "-fitt", "1536"]
                 },
+                "mtphead": {
+                    "Root": "mtphead",
+                    "Repo": "owner/mtphead",
+                    "File": "model.gguf",
+                    "SpecType": "draft-mtp",
+                    "DraftModule": "mtp-model-Q8_0.gguf",
+                    "CpuMoe": true,
+                    "MoeCacheMib": 4096,
+                    "Contexts": { "": 65536 }
+                },
                 "split": {
                     "Root": "split",
                     "Repo": "owner/split",
@@ -501,6 +524,55 @@ mod tests {
         }
         let catalog = Catalog::from_layers(&Map::new(), &catalog, &settings).unwrap();
         LlamaLauncher::new(catalog, "1.2.1", dir.join("home"), 24)
+    }
+
+    #[test]
+    fn a_separate_mtp_head_loads_without_draft_and_runs_as_draft_mtp() {
+        let dir = tempfile::tempdir().unwrap();
+        let launcher = launcher(dir.path());
+        let request = LaunchRequest::new("mtphead", "", Mode::Native);
+        let plan = plan_launch(&launcher, &request).unwrap();
+        assert!(plan
+            .draft_module
+            .as_ref()
+            .is_some_and(|path| path.ends_with("mtp-model-Q8_0.gguf")));
+        let joined = plan.argv.join(" ");
+        assert!(
+            joined.contains("--spec-type draft-mtp --spec-draft-model "),
+            "{joined}"
+        );
+        assert!(joined.contains("--spec-draft-n-max 1"), "{joined}");
+        // An expert placement is explicit: -ngl, no fit margin.
+        assert!(joined.contains("-ngl 999 --cpu-moe"), "{joined}");
+        assert!(!joined.contains("--fit-target"), "{joined}");
+        // No build is installed here, so its help is unknown and the cache flag
+        // is left out rather than risked.
+        assert!(!joined.contains("--moe-cache-mib"), "{joined}");
+
+        // A tuned "drafting off" keeps the head out of the argv.
+        let mut off = LaunchRequest::new("mtphead", "", Mode::Native);
+        off.params.spec_draft_n_max = Some(0);
+        let plan = plan_launch(&launcher, &off).unwrap();
+        assert!(!plan.argv.iter().any(|arg| arg.starts_with("--spec-")));
+    }
+
+    #[test]
+    fn a_tuned_placement_is_taken_whole_over_the_settings_file() {
+        let settings = LaunchParams {
+            n_cpu_moe: Some(20),
+            moe_cache_mib: Some(2048),
+            ..LaunchParams::default()
+        };
+        let mut tuned = LaunchRequest::new("m", "", Mode::Native);
+        tuned.params.cpu_moe = Some(true);
+        tuned.apply_session_defaults(&settings);
+        assert_eq!(tuned.params.n_cpu_moe, None);
+        assert_eq!(tuned.params.moe_cache_mib, None);
+
+        let mut untuned = LaunchRequest::new("m", "", Mode::Native);
+        untuned.apply_session_defaults(&settings);
+        assert_eq!(untuned.params.n_cpu_moe, Some(20));
+        assert_eq!(untuned.params.moe_cache_mib, Some(2048));
     }
 
     #[test]

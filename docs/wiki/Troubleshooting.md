@@ -45,7 +45,9 @@ finds the fastest placement that fits and saves it for the next launch.
 
 The GPU driver ran out of VRAM and moved part of it into system memory instead
 of failing. Put more of the model on the CPU (a higher `NCpuMoe`, a lower
-`NGpuLayers`), use a smaller context, or raise `LlamaCppFitTargetMiB`.
+`NGpuLayers`), shrink the expert cache (`MoeCacheMib`), use a smaller context,
+or raise `LlamaCppFitTargetMiB`. Setting NVIDIA's "CUDA - Sysmem Fallback
+Policy" to "Prefer No Sysmem Fallback" makes such a launch fail at once instead.
 
 ## `CUDA error: shared object initialization failed` at startup
 

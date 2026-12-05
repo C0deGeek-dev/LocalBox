@@ -74,8 +74,13 @@ was recorded there yet,
   instead of failing; the server works at a fraction of its speed. Put more of
   the model on the CPU (a higher `NCpuMoe`, a lower `NGpuLayers`), use a
   smaller context or KV cache type, or raise `LlamaCppFitTargetMiB` so
-  llama.cpp's own placement keeps more VRAM free. `localbench findbest` finds
-  the fastest placement that fits and saves it as the model's AutoBest profile.
+  llama.cpp's own placement keeps more VRAM free. With an expert cache
+  (`MoeCacheMib`), a smaller cache is the cheapest fix. `localbench findbest` finds
+  the fastest placement that fits and saves it as the model's AutoBest profile;
+  a launch that replays it warns first when less VRAM is free than the tune
+  used. The driver behaviour is NVIDIA's "CUDA - Sysmem Fallback Policy"
+  (NVIDIA Control Panel, Manage 3D settings): "Prefer No Sysmem Fallback" makes
+  an over-full launch fail at once instead of running slowly.
 - **`CUDA error: shared object initialization failed` at startup** → the host
   ran out of *commit* (RAM plus page file), not VRAM. It happens most with
   `NoMmap` (`--load-mode none`) on a large MoE model, whose CPU-side experts

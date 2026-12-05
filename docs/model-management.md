@@ -43,8 +43,32 @@ entry may name a `DraftModule` — a small drafter GGUF in the same repo for
 classic speculative decoding, loaded with `--draft` and downloaded on demand.
 The drafter must share the main model's tokenizer — on a mismatch the server
 logs the incompatibility and runs without speculation, and the launcher warns
-about it — and it cannot combine with an MTP `SpecType`: one speculation
-engine per launch.
+about it. A drafter runs as `draft-simple` unless `SpecType` names another
+`draft-*` type; an n-gram `SpecType` cannot combine with it (one speculation
+engine per launch).
+
+A model whose multi-token-prediction (MTP) head ships as a separate
+`mtp-*.gguf` sets `"SpecType": "draft-mtp"` and names the head as its
+`DraftModule`. That head belongs to the model, so it loads on every launch,
+without `--draft`, and downloads on demand like the projector. An MTP head built
+into the model GGUF needs only the `SpecType`. `SpecDraftNMax` sets the draft
+depth (tokens proposed per step). An MTP type without it drafts 1 token,
+because depth 2 and up crashes some llama.cpp builds. `0` turns drafting off,
+and a saved tune sets the depth it measured.
+
+MoE models can keep their expert weights in system memory instead of VRAM.
+`NCpuMoe` keeps the experts of the first N layers there. `"CpuMoe": true` keeps
+all of them there; set one of the two, not both. Either can add a VRAM expert
+cache: `MoeCacheMib` (MiB) keeps the most-used experts on the GPU, and
+`MoeCacheCpuShare` (0 to 1) sets the share of cache misses the CPU computes
+instead of uploading. The share helps mostly when the model is memory-mapped;
+with `--load-mode none` or `mlock` the experts upload at full speed, so 0 is
+usually best. The cache speeds up generation, not prompt processing. LocalBox
+passes each cache flag only to a build whose `--help` lists it (the prism
+build has the cache but not the share). Any of these settings is an explicit
+placement, so llama.cpp's `--fit` does not re-place the model. An inconsistent
+combination, such as a cache with no experts in system memory, fails catalog
+validation.
 
 A catalog entry:
 

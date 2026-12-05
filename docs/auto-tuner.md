@@ -83,15 +83,15 @@ a match. A successful saved guided tune updates the next launch choices to the
 settings measured; a preview or failed tune does not change them. An
 unsupported store schema or measurement version fails closed to the recommended
 defaults, and manual KV choices only fill gaps the profile left. Current
-LocalBox accepts tuner version 5. A matching older entry can be re-tuned, used
+LocalBox accepts tuner version 6. A matching older entry can be re-tuned, used
 once with defaults, or explicitly adopted: the guided launcher offers the
 choice, and `localbox launch <model> --adopt-tune` is its scripted equivalent.
 Adoption carries the llama-server settings forward without claiming that the
-old score is comparable to version 5, records the original tuner version and
+old score is comparable to version 6, records the original tuner version and
 adoption time, keeps the previous store as `.json.bak`, and applies the tune in
 that same launch. Future-version entries cannot be adopted. Without an explicit
 choice, fallback still fails closed; a mixed store still selects a matching
-version-5 entry and never offers adoption. `models --json` reports tuned entries
+version-6 entry and never offers adoption. `models --json` reports tuned entries
 with `origin: "measured"` or `origin: "adopted"` so the distinction remains
 visible.
 

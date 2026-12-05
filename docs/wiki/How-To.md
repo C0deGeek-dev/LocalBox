@@ -87,7 +87,7 @@ localbench findbest --model q36plus --context 64k    # tune
 localbox                                             # guided launch replays it
 ```
 
-Current AutoBest replay requires tuner measurement version 5. Older entries
+Current AutoBest replay requires tuner measurement version 6. Older entries
 are preserved but skipped with an `unsupported_tuner_version` warning. Re-run
 the command above for an accurate templated-chat measurement, or explicitly
 adopt the older tune's runnable settings from the guided menu. For a scripted

@@ -86,13 +86,32 @@ server-argument builder's parameters. The currently accepted tuning override key
 - `FlashAttn`
 - `NoOpOffload` (`--no-op-offload`: host tensor operations stay on the CPU;
   keeps a long-context MoE launch inside VRAM)
+- `CpuMoe` (`--cpu-moe`: every MoE expert in system memory)
+- `MoeCacheMib` (`--moe-cache-mib`: VRAM expert cache, MiB)
+- `MoeCacheCpuShare` (`--moe-cache-cpu-share`: CPU share of cache misses)
+- `SpecType` and `SpecDraftNMax` (speculative decoding type and draft depth;
+  `SpecDraftNMax: 0` means drafting off)
 - `SplitMode`
 
-Tuner version 5 is the current launch-time profile generation. Version-5
+An expert placement (`NCpuMoe`, `CpuMoe`, `MoeCacheMib`) is replayed whole:
+settings-file placement keys do not mix into it. The cache flags reach only a
+build whose `--help` lists them.
+
+Entries may also record `vramUsedMiB`, the GPU memory in use while the winner
+ran. Before the server starts, LocalBox compares it with the free GPU memory and
+warns when the tune no longer fits with a 512 MiB margin. Such a launch fails to
+load, or on Windows, with the NVIDIA "CUDA - Sysmem Fallback Policy" left at its
+default, runs from system memory far below the tuned speed. When the tune has
+an expert cache, the warning names a cache size that would fit, as a
+`--server-arg` to pass for that launch.
+
+Tuner version 6 is the current launch-time profile generation. Version-6
 measurements use templated chat and the same single-session defaults LocalBox
-serves. Older and newer entries remain readable and stay on disk, but are not
+serves. Version 6 added the expert-cache keys: an older LocalBox silently drops
+override keys it does not know, so it would replay such a tune without its
+placement, and the version gate is what refuses it. Older and newer entries remain readable and stay on disk, but are not
 replayed without a current entry. For an older match only, LocalBox can adopt
-the runnable settings into version 5 after explaining that the old score is a
+the runnable settings into version 6 after explaining that the old score is a
 different quantity. It updates only that entry, writes
 `localbox_adopted_from_tuner_version` and `localbox_adopted_at`, and preserves
 the previous document as `best-<key>.json.bak`. A future-version entry is never

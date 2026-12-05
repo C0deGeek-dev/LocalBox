@@ -2352,6 +2352,11 @@ fn launch_guided(
     {
         chooser.notice(&note);
     }
+    if let Some(note) = profile.as_ref().and_then(|profile| {
+        crate::exec::probe_vram_free_gb().and_then(|free_gb| profile.vram_warning(free_gb * 1024.0))
+    }) {
+        chooser.notice(&note);
+    }
     let entry = profile.as_ref().and_then(|profile| profile.entry.as_ref());
     let (mut request, agent) = request_from_guided(plan, entry);
     // The same finalization as the CLI path: settings-file params under any
@@ -3262,6 +3267,7 @@ mod tests {
             gpu_names: None,
             llamacpp_build: None,
             vision: false,
+            vram_used_mib: None,
         }
     }
 

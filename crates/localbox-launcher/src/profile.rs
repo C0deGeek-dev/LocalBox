@@ -181,6 +181,40 @@ impl RunProfileResolution {
         ))
     }
 
+    /// A warning when the selected tune used more GPU memory than is free now.
+    ///
+    /// `free_mib` is the free memory on the launch GPU just before the
+    /// server starts. Over-committing VRAM fails to load or, on Windows with
+    /// the CUDA system-memory fallback on, runs from system memory at a
+    /// fraction of the tuned speed. With an expert cache in the tune, the
+    /// warning names a cache size that would fit; the cache is the one part of
+    /// the placement that shrinks without moving layers.
+    #[must_use]
+    pub fn vram_warning(&self, free_mib: f64) -> Option<String> {
+        const MARGIN_MIB: i64 = 512;
+        let entry = self.entry.as_ref()?;
+        let used = entry.vram_used_mib?;
+        // Truncation is fine: whole MiB, and the margin dwarfs the fraction.
+        #[allow(clippy::cast_possible_truncation)]
+        let free = free_mib.max(0.0) as i64;
+        let shortfall = used + MARGIN_MIB - free;
+        if shortfall <= 0 {
+            return None;
+        }
+        let mut text = format!(
+            "The tuned settings used {used} MiB of GPU memory and {free} MiB is free now, so the model may fail to load or run slowly from system memory. Close programs that use the GPU, or re-tune with `localbench findbest`."
+        );
+        if let Some(cache) = entry.overrides.moe_cache_mib {
+            let smaller = i64::from(cache) - shortfall;
+            if smaller > 0 {
+                text.push_str(&format!(
+                    " A {smaller} MiB expert cache would fit: add `--server-arg --moe-cache-mib --server-arg {smaller}`."
+                ));
+            }
+        }
+        Some(text)
+    }
+
     /// Apply the selected entry while preserving explicitly pinned fields.
     pub fn apply_to_request(
         &self,
@@ -813,6 +847,7 @@ mod tests {
             gpu_names: None,
             llamacpp_build: None,
             vision: false,
+            vram_used_mib: None,
         }
     }
 
@@ -884,6 +919,58 @@ mod tests {
             resolve_run_profile(home.path(), "model", RunProfileQuery::default()).unavailable,
             Some(UnavailableReason::Invalid)
         );
+    }
+
+    #[test]
+    fn an_expert_cache_tune_replays_with_its_placement_or_not_at_all() {
+        let home = tempfile::tempdir().unwrap();
+        let mut cached = entry("q8", 90.0, Profile::Balanced, 24);
+        cached.overrides.cpu_moe = Some(true);
+        cached.overrides.moe_cache_mib = Some(6144);
+        cached.overrides.moe_cache_cpu_share = Some(0.0);
+        write_store(home.path(), vec![cached.clone()]);
+        let resolution = resolve_run_profile(home.path(), "model", RunProfileQuery::default());
+        let mut request = LaunchRequest::new("model", "", Mode::Native);
+        resolution.apply_to_request(&mut request, false, false, false);
+        assert_eq!(request.params.cpu_moe, Some(true));
+        assert_eq!(request.params.moe_cache_mib, Some(6144));
+        assert_eq!(request.params.moe_cache_cpu_share, Some(0.0));
+
+        // A tune from a newer measurement may carry keys this build would
+        // drop, so it is refused rather than replayed without its placement.
+        cached.tuner_version = CURRENT_TUNER_VERSION + 1;
+        write_store(home.path(), vec![cached]);
+        let refused = resolve_run_profile(home.path(), "model", RunProfileQuery::default());
+        assert!(refused.entry.is_none());
+        assert_eq!(
+            refused.unavailable,
+            Some(UnavailableReason::UnsupportedTunerVersion)
+        );
+    }
+
+    #[test]
+    fn a_launch_warns_when_the_tuned_vram_is_no_longer_free() {
+        let home = tempfile::tempdir().unwrap();
+        let mut tuned = entry("q8", 90.0, Profile::Balanced, 24);
+        tuned.overrides.cpu_moe = Some(true);
+        tuned.overrides.moe_cache_mib = Some(6144);
+        tuned.vram_used_mib = Some(20_000);
+        write_store(home.path(), vec![tuned]);
+        let resolution = resolve_run_profile(home.path(), "model", RunProfileQuery::default());
+        assert_eq!(resolution.vram_warning(23_000.0), None);
+        let warning = resolution.vram_warning(18_000.0).unwrap();
+        assert!(warning.contains("used 20000 MiB"), "{warning}");
+        assert!(warning.contains("18000 MiB is free"), "{warning}");
+        // 20000 + 512 margin - 18000 = 2512 MiB short: 6144 - 2512 = 3632.
+        assert!(
+            warning.contains("A 3632 MiB expert cache would fit"),
+            "{warning}"
+        );
+        // A tune without a recorded VRAM figure never warns.
+        let home = tempfile::tempdir().unwrap();
+        write_store(home.path(), vec![entry("q8", 90.0, Profile::Balanced, 24)]);
+        let unmeasured = resolve_run_profile(home.path(), "model", RunProfileQuery::default());
+        assert_eq!(unmeasured.vram_warning(0.0), None);
     }
 
     #[test]

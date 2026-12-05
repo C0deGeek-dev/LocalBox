@@ -115,7 +115,8 @@ impl LlamaLauncher {
 
     /// Launch params the user set directly in `settings.json` — the llama-server
     /// tunables the catalog documents (`LlamaCppMlock`, `LlamaCppNoMmap`,
-    /// `LlamaCppAgentParallel`, `LlamaCppAgentCacheReuse`, `LlamaCppNCpuMoe`), as
+    /// `LlamaCppAgentParallel`, `LlamaCppAgentCacheReuse`, `LlamaCppNCpuMoe`,
+    /// `LlamaCppCpuMoe`, `LlamaCppMoeCacheMiB`, `LlamaCppMoeCacheCpuShare`), as
     /// opposed to values that arrive via an AutoBest profile. Absent keys stay
     /// `None`, so an AutoBest profile or a caller default still wins over an
     /// unset setting.
@@ -128,6 +129,16 @@ impl LlamaLauncher {
             parallel: int("LlamaCppAgentParallel"),
             cache_reuse: int("LlamaCppAgentCacheReuse"),
             n_cpu_moe: int("LlamaCppNCpuMoe"),
+            cpu_moe: boolean("LlamaCppCpuMoe"),
+            moe_cache_mib: self
+                .catalog
+                .setting("LlamaCppMoeCacheMiB")
+                .and_then(Value::as_u64)
+                .and_then(|n| u32::try_from(n).ok()),
+            moe_cache_cpu_share: self
+                .catalog
+                .setting("LlamaCppMoeCacheCpuShare")
+                .and_then(Value::as_f64),
             mlock: boolean("LlamaCppMlock"),
             no_mmap: boolean("LlamaCppNoMmap"),
             ..Default::default()
@@ -771,11 +782,15 @@ mod tests {
         let settings: Map<String, Value> = serde_json::from_str(
             r#"{ "LlamaCppMlock": true, "LlamaCppNoMmap": false,
                  "LlamaCppAgentParallel": 2, "LlamaCppAgentCacheReuse": 512,
-                 "LlamaCppNCpuMoe": 9 }"#,
+                 "LlamaCppNCpuMoe": 9, "LlamaCppCpuMoe": false,
+                 "LlamaCppMoeCacheMiB": 3072, "LlamaCppMoeCacheCpuShare": 0.25 }"#,
         )
         .unwrap();
         let cat = Catalog::from_layers(&Map::new(), &models, &settings).unwrap();
         let p = LlamaLauncher::new(cat, "1.2.1", "/tmp/home", 24).settings_launch_params();
+        assert_eq!(p.cpu_moe, Some(false));
+        assert_eq!(p.moe_cache_mib, Some(3072));
+        assert_eq!(p.moe_cache_cpu_share, Some(0.25));
         assert_eq!(p.mlock, Some(true));
         assert_eq!(p.no_mmap, Some(false));
         assert_eq!(p.parallel, Some(2));

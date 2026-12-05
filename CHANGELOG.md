@@ -4,6 +4,28 @@ Past-tense record of shipped changes.
 
 ## Unreleased
 
+- **MoE models can run with llama.cpp's expert cache.** Catalog fields
+  `CpuMoe` (every expert in system memory), `MoeCacheMib` (a VRAM cache
+  for those experts) and `MoeCacheCpuShare` (the CPU's share of cache
+  misses), the matching `LlamaCppCpuMoe` / `LlamaCppMoeCacheMiB` /
+  `LlamaCppMoeCacheCpuShare` settings, and the AutoBest keys `CpuMoe`,
+  `MoeCacheMib` and `MoeCacheCpuShare` launch it without `ExtraArgs`. Each
+  cache flag reaches only a build whose `--help` lists it, and any expert
+  placement keeps llama.cpp's `--fit` from re-placing the model.
+- **A separate MTP head runs as `draft-mtp`.** A catalog entry with
+  `"SpecType": "draft-mtp"` and the head as its `DraftModule` loads the
+  head on every launch, without `--draft` or `ExtraArgs`. The new
+  `SpecDraftNMax` field sets the draft depth; an MTP type without one
+  drafts 1 token, since depth 2 and up crashes some builds, and `0` turns
+  drafting off. DSpark drafters keep depth 3.
+- **AutoBest tunes are version 6.** Version 6 adds the expert-cache keys,
+  which an older LocalBox would drop and so replay a tune without its
+  placement. A matching version-5 tune can still be adopted.
+- **A replayed tune warns when its VRAM is no longer free.** Tunes record
+  the GPU memory in use while they were measured; with less free at
+  launch, LocalBox says so before the server starts, and names an expert
+  cache size that would fit.
+
 - **A vision launch no longer replays a text-only tune.** The saved-profile
   lookup now matches on vision too: a launch that loads the projector replays
   only an entry tuned with vision on, and a text launch only a text entry.
