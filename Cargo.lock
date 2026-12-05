@@ -349,7 +349,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -929,7 +929,7 @@ dependencies = [
 [[package]]
 name = "localx-llama-core"
 version = "0.1.0"
-source = "git+https://github.com/C0deGeek-dev/localx-llama.git?rev=45e993fb9b1f086567bb2a9a7ce3eea61f1137aa#45e993fb9b1f086567bb2a9a7ce3eea61f1137aa"
+source = "git+https://github.com/C0deGeek-dev/localx-llama.git?rev=7f52ff1edf2687bd1da74c3c1f001416259c29e2#7f52ff1edf2687bd1da74c3c1f001416259c29e2"
 dependencies = [
  "regex",
  "serde",
@@ -940,7 +940,7 @@ dependencies = [
 [[package]]
 name = "localx-llama-runtime"
 version = "0.1.0"
-source = "git+https://github.com/C0deGeek-dev/localx-llama.git?rev=45e993fb9b1f086567bb2a9a7ce3eea61f1137aa#45e993fb9b1f086567bb2a9a7ce3eea61f1137aa"
+source = "git+https://github.com/C0deGeek-dev/localx-llama.git?rev=7f52ff1edf2687bd1da74c3c1f001416259c29e2#7f52ff1edf2687bd1da74c3c1f001416259c29e2"
 dependencies = [
  "axum",
  "bytes",
@@ -1133,7 +1133,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -1344,7 +1344,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

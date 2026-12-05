@@ -4,6 +4,14 @@ Past-tense record of shipped changes.
 
 ## Unreleased
 
+- **`qwen4` parser for Qwen4 models.** One catalog entry serves both
+  thinking modes: a default launch uses the model card's non-thinking
+  samplers (temperature 0.7, top_p 0.8, presence penalty 1.5) and
+  `--keep-thinking` (or `ThinkingPolicy: "keep"`) uses the thinking set
+  (temperature 1.0, top_p 0.95, presence penalty 0); both keep top_k 20,
+  min_p 0 and repeat penalty 1.0. Strict output no longer replaces these
+  samplers for `qwen4`. Importing a `Qwen4…` repository suggests the
+  parser.
 - **On Windows, `localbox serve | ...` returns once the model serves.** The
   model server and the proxy LocalBox leaves running inherited the caller's
   standard-output pipe, so a caller that read LocalBox's output to its end
