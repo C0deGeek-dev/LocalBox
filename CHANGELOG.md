@@ -12,6 +12,11 @@ Past-tense record of shipped changes.
   min_p 0 and repeat penalty 1.0. Strict output no longer replaces these
   samplers for `qwen4`. Importing a `Qwen4…` repository suggests the
   parser.
+- The launch smoke test and LocalBench's content gate no longer read a
+  Markdown table's delimiter row (`|--------|`) or a horizontal rule as a
+  punctuation flood. A healthy Qwen4 answer with a table failed tuning at
+  its baseline because of it. Floods inside prose, and a reply made only of
+  rules, still fail.
 - **On Windows, `localbox serve | ...` returns once the model serves.** The
   model server and the proxy LocalBox leaves running inherited the caller's
   standard-output pipe, so a caller that read LocalBox's output to its end

@@ -11,8 +11,28 @@
 
 use serde::Deserialize;
 
+/// Whether a line is Markdown structure built from flood characters: a table
+/// delimiter row (`|-------|:---:|`), a thematic break (`---`, `***`, `- - -`)
+/// or a setext heading underline (`=====`). Models answer in Markdown, and a
+/// table's delimiter row is a legitimate 8+ run of `-`.
+fn is_markdown_rule_line(line: &str) -> bool {
+    let line = line.trim();
+    if line.is_empty() {
+        return false;
+    }
+    let table_row = line.contains('-')
+        && line.contains('|')
+        && line.chars().all(|c| matches!(c, '|' | '-' | ':' | ' '));
+    let rule = ['-', '*', '_', '=']
+        .iter()
+        .any(|&mark| line.chars().all(|c| c == mark || c == ' ') && line.contains(mark));
+    table_row || rule
+}
+
 /// Whether visible text looks degenerate: the `[no output]` marker, an 8+ run
 /// of flood punctuation, or any token repeated 10+ times consecutively.
+/// Markdown table delimiter rows and horizontal rules are not floods, unless
+/// the reply is made of nothing else.
 #[must_use]
 pub fn is_degenerate_text(text: &str) -> bool {
     let trimmed = text.trim();
@@ -23,11 +43,21 @@ pub fn is_degenerate_text(text: &str) -> bool {
     if trimmed == "[no output]" {
         return true;
     }
-    // A run of 8+ identical flood characters anywhere in the text.
+    let prose: Vec<&str> = trimmed
+        .lines()
+        .filter(|line| !is_markdown_rule_line(line))
+        .collect();
+    // A reply of nothing but rules gets no exemption: scan it whole.
+    let scanned = if prose.iter().all(|line| line.trim().is_empty()) {
+        trimmed.to_string()
+    } else {
+        prose.join("\n")
+    };
+    // A run of 8+ identical flood characters anywhere outside Markdown rules.
     const FLOOD: &[char] = &['/', '\\', '#', '*', '=', '.', '~', '-'];
     let mut previous: Option<char> = None;
     let mut run = 0usize;
-    for ch in trimmed.chars() {
+    for ch in scanned.chars() {
         if FLOOD.contains(&ch) && previous == Some(ch) {
             run += 1;
             if run >= 8 {
@@ -198,6 +228,25 @@ mod tests {
         assert!(!is_degenerate_text("-------"));
         assert!(!is_degenerate_text(&"ok ".repeat(9)));
         assert!(!is_degenerate_text(""));
+    }
+
+    /// A Markdown answer with a table or a horizontal rule is healthy; the
+    /// delimiter row `|--------|` failed Qwen4's tuning baseline as a flood.
+    #[test]
+    fn markdown_tables_and_rules_are_not_floods() {
+        let table = "### Issues\n\n| Issue | Detail |\n|-------|--------|\n| VRAM | tight |";
+        assert!(!is_degenerate_text(table));
+        assert!(!is_degenerate_text(
+            "| a | b |\n|:--------:|---------:|\n| 1 | 2 |"
+        ));
+        assert!(!is_degenerate_text("Intro\n\n----------\n\nMore text"));
+        assert!(!is_degenerate_text("Title\n==========\nBody"));
+        assert!(!is_degenerate_text("One\n\n* * * * * * * *\n\nTwo"));
+        // Floods inside prose still fire, and so does a reply of only rules.
+        assert!(is_degenerate_text("prefix ---------- suffix"));
+        assert!(is_degenerate_text("| ok |\n|----|\nsee //////////"));
+        assert!(is_degenerate_text("----------"));
+        assert!(is_degenerate_text("|--------|\n|--------|"));
     }
 
     #[test]
