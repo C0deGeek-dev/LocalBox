@@ -9,7 +9,7 @@
 
 use std::path::PathBuf;
 
-use localx_llama_core::args::{build_llama_server_args, LaunchParams, MTP_SPEC_TYPES};
+use localx_llama_core::args::{build_llama_server_args, LaunchParams};
 use localx_llama_core::{LauncherError, Mode};
 
 use crate::env::{claude_env_plan, EnvPlanInputs};
@@ -254,11 +254,7 @@ pub fn plan_launch(
     // A separate MTP head belongs to the model: a catalog MTP spec-type with a
     // `DraftModule` loads it on every launch, like an MTP head built into the
     // GGUF. Other drafters stay opt-in (`--draft`).
-    let mtp_head = def.draft_module.is_some()
-        && def.spec_type.as_deref().is_some_and(|spec| {
-            MTP_SPEC_TYPES.contains(&spec.trim().to_ascii_lowercase().as_str())
-        });
-    let draft_module = if request.use_draft || mtp_head {
+    let draft_module = if request.use_draft || def.has_separate_mtp_head() {
         let resolved = launcher.expected_draft_module_path(&request.key, &def);
         if resolved.is_none() {
             notes.push(format!(

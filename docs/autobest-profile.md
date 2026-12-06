@@ -97,8 +97,8 @@ An expert placement (`NCpuMoe`, `CpuMoe`, `MoeCacheMib`) is replayed whole:
 settings-file placement keys do not mix into it. The cache flags reach only a
 build whose `--help` lists them.
 
-Entries may also record `vramUsedMiB`, the GPU memory in use while the winner
-ran. Before the server starts, LocalBox compares it with the free GPU memory and
+Entries may also record `vramUsedMiB`, the GPU memory the winning server took
+(free memory before it started minus the least free while it ran). Before the server starts, LocalBox compares it with the free GPU memory and
 warns when the tune no longer fits with a 512 MiB margin. Such a launch fails to
 load, or on Windows, with the NVIDIA "CUDA - Sysmem Fallback Policy" left at its
 default, runs from system memory far below the tuned speed. When the tune has
