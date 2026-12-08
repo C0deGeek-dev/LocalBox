@@ -43,7 +43,7 @@ dbg_macro = "deny"
 
 [workspace.dependencies]
 serde = { version = "=1.0.228", features = ["derive"] }
-serde_json = "=1.0.150"
+serde_json = "=1.0.157"
 thiserror = "=2.0.9"
 sysinfo = "=0.32.1"
 windows-sys = "=0.61.2"
@@ -60,6 +60,6 @@ reqwest = { version = "=0.12.11", features = ["json", "stream", "rustls-tls"], d
 # lifecycle normalization required by Prism's llama.cpp fork, the engine mode
 # set with mtpturbo retired, and HF quant discovery that keeps MTP patch sets
 # and projector/draft-head files out of the quant list.
-localx-llama-core = { git = "https://github.com/C0deGeek-dev/localx-llama.git", rev = "5a6ceafb555a4e00abf49fcd5ff3dca94da0e712" }
-localx-llama-runtime = { git = "https://github.com/C0deGeek-dev/localx-llama.git", rev = "5a6ceafb555a4e00abf49fcd5ff3dca94da0e712" }
+localx-llama-core = { git = "https://github.com/C0deGeek-dev/localx-llama.git", rev = "7ed4088aed315ccb06e914e21726334b8805eaa9" }
+localx-llama-runtime = { git = "https://github.com/C0deGeek-dev/localx-llama.git", rev = "7ed4088aed315ccb06e914e21726334b8805eaa9" }
 
